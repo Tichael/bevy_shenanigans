@@ -1499,15 +1499,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bevy_shenanigans"
-version = "0.1.0"
-dependencies = [
- "bevy",
- "bevy_enhanced_input",
- "log",
-]
-
-[[package]]
 name = "bevy_sprite"
 version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2682,6 +2673,50 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "game_builder"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "game_core",
+ "log",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "game_core"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bevy_enhanced_input",
+ "log",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "game_editor"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bevy_enhanced_input",
+ "game_core",
+ "log",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "game_launcher"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bevy_enhanced_input",
+ "game_core",
+ "log",
 ]
 
 [[package]]

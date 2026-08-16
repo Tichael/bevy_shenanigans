@@ -1,0 +1,11 @@
+[package]
+name = "game_builder"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bevy = { workspace = true }
+game_core = { path = "../game_core" }
+log = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }

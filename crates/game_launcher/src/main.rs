@@ -1,20 +1,13 @@
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy_enhanced_input::prelude::*;
-
-mod camera;
-mod player;
-mod world;
-
-use camera::CameraPlugin;
-use player::PlayerPlugin;
-use world::WorldPlugin;
+use game_core::GameCorePlugin;
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Bevy Shenanigans - 3D Third Person Sandbox".into(),
+                title: "Bevy Shenanigans - 3D Third Person Game Launcher".into(),
                 ..default()
             }),
             primary_cursor_options: Some(CursorOptions {
@@ -25,7 +18,7 @@ fn main() {
             ..default()
         }))
         .add_plugins(EnhancedInputPlugin)
-        .add_plugins((WorldPlugin, PlayerPlugin, CameraPlugin))
+        .add_plugins(GameCorePlugin)
         .add_systems(Startup, setup_ui)
         .run();
 }

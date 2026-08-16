@@ -38,7 +38,7 @@ pub struct CursorLockAction;
 
 // --- Third Person Camera Component & Context ---
 
-#[derive(Component, Debug, Reflect)]
+#[derive(Component, Debug, Clone, Reflect)]
 #[reflect(Component)]
 pub struct ThirdPersonCamera {
     pub distance: f32,

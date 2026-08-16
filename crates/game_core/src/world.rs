@@ -9,7 +9,8 @@ impl Plugin for WorldPlugin {
 }
 
 /// Tag component for collidable static blocks in the blocked map.
-#[derive(Component)]
+#[derive(Component, Debug, Clone, Reflect)]
+#[reflect(Component)]
 pub struct StaticObstacle {
     pub half_extents: Vec3,
 }

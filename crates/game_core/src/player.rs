@@ -42,14 +42,16 @@ pub struct SprintAction;
 
 /// Generic intent to move in a world-space direction.
 /// Shared across Player and future NPC AI agents.
-#[derive(Component, Default, Debug)]
+#[derive(Component, Default, Debug, Clone, Reflect)]
+#[reflect(Component)]
 pub struct MovementIntent {
     pub direction: Vec3,
     pub is_sprinting: bool,
 }
 
 /// Kinematic character controller data with responsive jumping and step-up support.
-#[derive(Component)]
+#[derive(Component, Debug, Clone, Reflect)]
+#[reflect(Component)]
 pub struct CharacterController {
     pub velocity: Vec3,
     pub walk_speed: f32,
@@ -355,7 +357,6 @@ fn move_and_slide_horizontal(
     was_grounded: bool,
     obstacles: &Query<(&Transform, &StaticObstacle), Without<CharacterController>>,
 ) {
-    // Attempt step-up test first if moving towards a step while grounded
     let target_x = pos.x + delta.x;
     let target_z = pos.z + delta.z;
     let foot_y = pos.y - half_height;
@@ -371,7 +372,6 @@ fn move_and_slide_horizontal(
         let obs_min_z = obs_pos.z - obs.half_extents.z;
         let obs_max_z = obs_pos.z + obs.half_extents.z;
 
-        // Check if target position penetrates obstacle
         let x_overlap = (target_x + radius) > obs_min_x && (target_x - radius) < obs_max_x;
         let z_overlap = (target_z + radius) > obs_min_z && (target_z - radius) < obs_max_z;
 
@@ -391,7 +391,6 @@ fn move_and_slide_horizontal(
         return;
     }
 
-    // Otherwise standard X and Z sliding against obstacle walls
     // Move X
     pos.x = target_x;
     for (obs_trans, obs) in obstacles {
@@ -399,7 +398,6 @@ fn move_and_slide_horizontal(
         let obs_top = obs_pos.y + obs.half_extents.y;
         let obs_bottom = obs_pos.y - obs.half_extents.y;
 
-        // Check vertical overlap
         if (pos.y + half_height) > obs_bottom && (pos.y - half_height) < obs_top - 0.05 {
             let obs_min_x = obs_pos.x - obs.half_extents.x;
             let obs_max_x = obs_pos.x + obs.half_extents.x;

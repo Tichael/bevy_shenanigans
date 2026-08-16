@@ -1,12 +1,18 @@
-[package]
-name = "bevy_shenanigans"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+resolver = "3"
+members = [
+    "crates/game_core",
+    "crates/game_launcher",
+    "crates/game_editor",
+    "crates/game_builder",
+]
 
-[dependencies]
+[workspace.dependencies]
 bevy = { version = "0.19.1", features = ["dynamic_linking"] }
 bevy_enhanced_input = "0.26.0"
 log = { version = "*", features = ["max_level_debug", "release_max_level_warn"] }
+uuid = { version = "1.10", features = ["v4", "serde"] }
+serde = { version = "1.0", features = ["derive"] }
 
 # Enable a small amount of optimization in the dev profile.
 [profile.dev]
@@ -18,8 +24,6 @@ opt-level = 3
 
 [profile.release]
 # Compile the entire crate as one unit.
-# Slows compile times, marginal improvements.
 codegen-units = 1
 # Do a second optimization pass over the entire program, including dependencies.
-# Slows compile times, marginal improvements.
 lto = "thin"

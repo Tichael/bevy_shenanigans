@@ -1,0 +1,11 @@
+[package]
+name = "game_core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bevy = { workspace = true }
+bevy_enhanced_input = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }
