@@ -3,19 +3,25 @@ use bevy_enhanced_input::prelude::*;
 
 use crate::camera::ThirdPersonCamera;
 use crate::world::StaticObstacle;
+use crate::GameSimulationState;
 
 pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.add_input_context::<Player>()
-            .add_observer(apply_player_move)
-            .add_observer(stop_player_move)
-            .add_observer(on_jump)
-            .add_observer(on_sprint_start)
-            .add_observer(on_sprint_end)
+            .add_observer(apply_player_move.run_if(|sim: Res<GameSimulationState>| sim.0))
+            .add_observer(stop_player_move.run_if(|sim: Res<GameSimulationState>| sim.0))
+            .add_observer(on_jump.run_if(|sim: Res<GameSimulationState>| sim.0))
+            .add_observer(on_sprint_start.run_if(|sim: Res<GameSimulationState>| sim.0))
+            .add_observer(on_sprint_end.run_if(|sim: Res<GameSimulationState>| sim.0))
             .add_systems(Startup, spawn_player)
-            .add_systems(Update, (character_rotation, character_movement).chain());
+            .add_systems(
+                Update,
+                (character_rotation, character_movement)
+                    .chain()
+                    .run_if(|sim: Res<GameSimulationState>| sim.0),
+            );
     }
 }
 
@@ -108,9 +114,10 @@ fn spawn_player(
         ..default()
     });
 
-    // Spawn player entity with Enhanced Input Context, Actions, and Bindings
+    // Spawn player entity with Name, Enhanced Input Context, Actions, and Bindings
     commands
         .spawn((
+            Name::new("Player Character"),
             Mesh3d(capsule_mesh),
             MeshMaterial3d(player_material),
             Transform::from_xyz(0.0, 2.0, 0.0),
@@ -153,6 +160,7 @@ fn spawn_player(
         .with_children(|parent| {
             // Front visor / "eyes" so player orientation is obvious
             parent.spawn((
+                Name::new("Player Visor"),
                 Mesh3d(visor_mesh),
                 MeshMaterial3d(visor_material),
                 Transform::from_xyz(0.0, 0.45, 0.3),

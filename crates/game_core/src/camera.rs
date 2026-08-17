@@ -3,18 +3,19 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_enhanced_input::prelude::*;
 
 use crate::player::Player;
+use crate::GameSimulationState;
 
 pub struct CameraPlugin;
 
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.add_input_context::<ThirdPersonCamera>()
-            .add_observer(on_camera_look)
-            .add_observer(on_camera_zoom)
-            .add_observer(on_cursor_release)
-            .add_observer(on_cursor_lock)
+            .add_observer(on_camera_look.run_if(|sim: Res<GameSimulationState>| sim.0))
+            .add_observer(on_camera_zoom.run_if(|sim: Res<GameSimulationState>| sim.0))
+            .add_observer(on_cursor_release.run_if(|sim: Res<GameSimulationState>| sim.0))
+            .add_observer(on_cursor_lock.run_if(|sim: Res<GameSimulationState>| sim.0))
             .add_systems(Startup, setup_camera)
-            .add_systems(Update, update_camera_transform);
+            .add_systems(Update, (update_camera_transform, sync_camera_active));
     }
 }
 
@@ -72,9 +73,15 @@ impl Default for ThirdPersonCamera {
     }
 }
 
-fn setup_camera(mut commands: Commands) {
+fn setup_camera(mut commands: Commands, sim_state: Option<Res<GameSimulationState>>) {
+    let is_active = sim_state.map(|s| s.0).unwrap_or(true);
     commands.spawn((
+        Name::new("Gameplay 3rd Person Camera"),
         Camera3d::default(),
+        Camera {
+            is_active,
+            ..default()
+        },
         Transform::from_xyz(0.0, 5.0, 10.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
         ThirdPersonCamera::default(),
         actions!(ThirdPersonCamera[
@@ -100,6 +107,18 @@ fn setup_camera(mut commands: Commands) {
             ),
         ]),
     ));
+}
+
+/// Syncs the gameplay camera's `is_active` status with `GameSimulationState`.
+fn sync_camera_active(
+    sim_state: Res<GameSimulationState>,
+    mut camera_query: Query<&mut Camera, With<ThirdPersonCamera>>,
+) {
+    if sim_state.is_changed() {
+        for mut camera in &mut camera_query {
+            camera.is_active = sim_state.0;
+        }
+    }
 }
 
 // --- Observers for Camera & Cursor Actions ---
@@ -158,9 +177,13 @@ fn on_cursor_lock(
 }
 
 fn update_camera_transform(
+    sim_state: Res<GameSimulationState>,
     player_query: Query<&Transform, (With<Player>, Without<ThirdPersonCamera>)>,
     mut camera_query: Query<(&ThirdPersonCamera, &mut Transform)>,
 ) {
+    if !sim_state.0 {
+        return;
+    }
     let Ok(player_transform) = player_query.single() else { return };
     let Ok((camera, mut cam_transform)) = camera_query.single_mut() else { return };
 

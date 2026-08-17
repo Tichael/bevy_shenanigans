@@ -22,6 +22,7 @@ fn setup_world(
 ) {
     // 1. Ambient & Directional Lighting
     commands.spawn((
+        Name::new("Directional Sun Light"),
         DirectionalLight {
             shadow_maps_enabled: true,
             illuminance: 10_000.0,
@@ -64,6 +65,7 @@ fn setup_world(
     let ground_size = 60.0;
     let ground_thickness = 1.0;
     commands.spawn((
+        Name::new("Ground Plane (60x60)"),
         Mesh3d(meshes.add(Cuboid::new(ground_size, ground_thickness, ground_size))),
         MeshMaterial3d(ground_material),
         Transform::from_xyz(0.0, -ground_thickness / 2.0, 0.0),
@@ -75,33 +77,34 @@ fn setup_world(
     // 3. Blocked structures for testing movement, climbing, jumping, and line of sight
     let block_configs = [
         // Stepped staircase / platforms
-        (Vec3::new(6.0, 0.5, 6.0), Vec3::new(4.0, 1.0, 4.0), 0),
-        (Vec3::new(6.0, 1.5, 10.0), Vec3::new(4.0, 3.0, 4.0), 1),
-        (Vec3::new(6.0, 3.0, 14.0), Vec3::new(4.0, 6.0, 4.0), 2),
-        (Vec3::new(6.0, 4.5, 18.0), Vec3::new(4.0, 9.0, 4.0), 3),
+        ("Staircase Step 1", Vec3::new(6.0, 0.5, 6.0), Vec3::new(4.0, 1.0, 4.0), 0),
+        ("Staircase Step 2", Vec3::new(6.0, 1.5, 10.0), Vec3::new(4.0, 3.0, 4.0), 1),
+        ("Staircase Step 3", Vec3::new(6.0, 3.0, 14.0), Vec3::new(4.0, 6.0, 4.0), 2),
+        ("Staircase Step 4", Vec3::new(6.0, 4.5, 18.0), Vec3::new(4.0, 9.0, 4.0), 3),
         
         // Tall pillars / obstacles to weave through
-        (Vec3::new(-8.0, 3.0, -8.0), Vec3::new(2.0, 6.0, 2.0), 0),
-        (Vec3::new(-12.0, 4.0, -5.0), Vec3::new(2.0, 8.0, 2.0), 1),
-        (Vec3::new(-5.0, 2.5, -12.0), Vec3::new(2.0, 5.0, 2.0), 2),
+        ("Obstacle Pillar A", Vec3::new(-8.0, 3.0, -8.0), Vec3::new(2.0, 6.0, 2.0), 0),
+        ("Obstacle Pillar B", Vec3::new(-12.0, 4.0, -5.0), Vec3::new(2.0, 8.0, 2.0), 1),
+        ("Obstacle Pillar C", Vec3::new(-5.0, 2.5, -12.0), Vec3::new(2.0, 5.0, 2.0), 2),
         
         // Low parkour blocks & hurdles
-        (Vec3::new(-10.0, 0.5, 8.0), Vec3::new(6.0, 1.0, 2.0), 3),
-        (Vec3::new(-10.0, 1.0, 12.0), Vec3::new(6.0, 2.0, 2.0), 0),
-        (Vec3::new(-10.0, 1.5, 16.0), Vec3::new(6.0, 3.0, 2.0), 1),
+        ("Parkour Hurdle 1", Vec3::new(-10.0, 0.5, 8.0), Vec3::new(6.0, 1.0, 2.0), 3),
+        ("Parkour Hurdle 2", Vec3::new(-10.0, 1.0, 12.0), Vec3::new(6.0, 2.0, 2.0), 0),
+        ("Parkour Hurdle 3", Vec3::new(-10.0, 1.5, 16.0), Vec3::new(6.0, 3.0, 2.0), 1),
 
         // Large raised arena / overlook
-        (Vec3::new(16.0, 2.0, -10.0), Vec3::new(12.0, 4.0, 12.0), 2),
+        ("Overlook Arena Platform", Vec3::new(16.0, 2.0, -10.0), Vec3::new(12.0, 4.0, 12.0), 2),
 
         // Perimeter barrier walls
-        (Vec3::new(0.0, 1.5, 30.0), Vec3::new(60.0, 3.0, 1.0), 0),
-        (Vec3::new(0.0, 1.5, -30.0), Vec3::new(60.0, 3.0, 1.0), 0),
-        (Vec3::new(30.0, 1.5, 0.0), Vec3::new(1.0, 3.0, 60.0), 0),
-        (Vec3::new(-30.0, 1.5, 0.0), Vec3::new(1.0, 3.0, 60.0), 0),
+        ("Barrier Wall North", Vec3::new(0.0, 1.5, 30.0), Vec3::new(60.0, 3.0, 1.0), 0),
+        ("Barrier Wall South", Vec3::new(0.0, 1.5, -30.0), Vec3::new(60.0, 3.0, 1.0), 0),
+        ("Barrier Wall East", Vec3::new(30.0, 1.5, 0.0), Vec3::new(1.0, 3.0, 60.0), 0),
+        ("Barrier Wall West", Vec3::new(-30.0, 1.5, 0.0), Vec3::new(1.0, 3.0, 60.0), 0),
     ];
 
-    for (pos, size, mat_idx) in block_configs {
+    for (name, pos, size, mat_idx) in block_configs {
         commands.spawn((
+            Name::new(name),
             Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
             MeshMaterial3d(block_materials[mat_idx % block_materials.len()].clone()),
             Transform::from_translation(pos),

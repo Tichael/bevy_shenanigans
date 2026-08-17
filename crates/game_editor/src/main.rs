@@ -1,32 +1,36 @@
+use bevy::feathers::FeathersPlugins;
 use bevy::prelude::*;
+use bevy::window::WindowResolution;
+use bevy_enhanced_input::prelude::*;
+use game_core::{GameCorePlugin, GameSimulationState};
+
+mod selection;
+mod ui;
+mod viewport;
+
+use selection::SelectionPlugin;
+use ui::EditorUiPlugin;
+use viewport::ViewportPlugin;
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Bevy Shenanigans Editor".into(),
+                title: "Bevy Editor - Level Authoring Environment".into(),
+                resolution: WindowResolution::new(1440, 900),
                 ..default()
             }),
             ..default()
         }))
-        .add_systems(Startup, setup_editor_placeholder)
+        // In Editor Mode, gameplay physics and character input simulation are paused by default
+        .insert_resource(GameSimulationState(false))
+        .add_plugins((
+            EnhancedInputPlugin,
+            FeathersPlugins,
+            GameCorePlugin,
+            ViewportPlugin,
+            SelectionPlugin,
+            EditorUiPlugin,
+        ))
         .run();
-}
-
-fn setup_editor_placeholder(mut commands: Commands) {
-    commands.spawn(Camera2d);
-    commands.spawn((
-        Text::new("Bevy Shenanigans Editor (Phase 0 Skeleton - Ready for Phase 1 Viewport & Feathers UI)"),
-        TextFont {
-            font_size: FontSize::Px(20.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.9, 0.9, 0.9)),
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(20.0),
-            left: Val::Px(20.0),
-            ..default()
-        },
-    ));
 }
