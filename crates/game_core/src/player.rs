@@ -18,7 +18,11 @@ impl Plugin for PlayerPlugin {
             .add_systems(Startup, spawn_player)
             .add_systems(
                 Update,
-                (character_rotation, character_movement)
+                (
+                    update_player_movement_direction,
+                    character_rotation,
+                    character_movement,
+                )
                     .chain()
                     .run_if(|sim: Res<GameSimulationState>| sim.0),
             );
@@ -51,6 +55,7 @@ pub struct SprintAction;
 #[derive(Component, Default, Debug, Clone, Reflect)]
 #[reflect(Component)]
 pub struct MovementIntent {
+    pub raw_input: Vec2,
     pub direction: Vec3,
     pub is_sprinting: bool,
 }
@@ -101,47 +106,37 @@ fn spawn_player(
 ) {
     let capsule_mesh = meshes.add(Capsule3d::new(0.4, 1.0));
     let player_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.95, 0.25, 0.25), // Vibrant Coral Red
+        base_color: Color::srgb(0.2, 0.65, 0.95),
+        metallic: 0.2,
         perceptual_roughness: 0.4,
-        metallic: 0.1,
         ..default()
     });
 
-    let visor_mesh = meshes.add(Cuboid::new(0.45, 0.2, 0.25));
+    // Sleek forward-facing headset visor on the character's face (-Z local forward)
+    let visor_mesh = meshes.add(Cuboid::new(0.52, 0.16, 0.24));
     let visor_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.1, 0.12, 0.15), // Dark Visor
+        base_color: Color::srgb(0.95, 0.75, 0.18),
+        metallic: 0.8,
         perceptual_roughness: 0.2,
         ..default()
     });
 
-    // Spawn player entity with Name, Enhanced Input Context, Actions, and Bindings
     commands
         .spawn((
-            Name::new("Player Character"),
+            Name::new("Player"),
+            Player,
             Mesh3d(capsule_mesh),
             MeshMaterial3d(player_material),
-            Transform::from_xyz(0.0, 2.0, 0.0),
-            Player,
-            MovementIntent::default(),
+            Transform::from_xyz(0.0, 1.0, 0.0),
             CharacterController::default(),
+            MovementIntent::default(),
             actions!(Player[
                 (
                     Action::<MoveAction>::new(),
-                    bindings![
-                        // WASD
-                        (KeyCode::KeyW, SwizzleAxis::YXZ),
-                        (KeyCode::KeyS, SwizzleAxis::YXZ, Negate::all()),
-                        (KeyCode::KeyD,),
-                        (KeyCode::KeyA, Negate::all()),
-                        // Arrow keys
-                        (KeyCode::ArrowUp, SwizzleAxis::YXZ),
-                        (KeyCode::ArrowDown, SwizzleAxis::YXZ, Negate::all()),
-                        (KeyCode::ArrowRight,),
-                        (KeyCode::ArrowLeft, Negate::all()),
-                        // Gamepad Left Stick
-                        (GamepadAxis::LeftStickX, DeadZone::default()),
-                        (GamepadAxis::LeftStickY, SwizzleAxis::YXZ, DeadZone::default()),
-                    ],
+                    Bindings::spawn((
+                        Cardinal::wasd_keys(),
+                        Axial::left_stick(),
+                    )),
                 ),
                 (
                     Action::<JumpAction>::new(),
@@ -149,21 +144,16 @@ fn spawn_player(
                 ),
                 (
                     Action::<SprintAction>::new(),
-                    bindings![
-                        KeyCode::ShiftLeft,
-                        KeyCode::ShiftRight,
-                        GamepadButton::LeftTrigger2,
-                    ],
+                    bindings![KeyCode::ShiftLeft, GamepadButton::LeftTrigger],
                 ),
             ]),
         ))
         .with_children(|parent| {
-            // Front visor / "eyes" so player orientation is obvious
             parent.spawn((
-                Name::new("Player Visor"),
+                Name::new("Player Headset Visor"),
                 Mesh3d(visor_mesh),
                 MeshMaterial3d(visor_material),
-                Transform::from_xyz(0.0, 0.45, 0.3),
+                Transform::from_xyz(0.0, 0.45, -0.32),
             ));
         });
 }
@@ -172,20 +162,10 @@ fn spawn_player(
 
 fn apply_player_move(
     movement: On<Fire<MoveAction>>,
-    camera_query: Query<&ThirdPersonCamera>,
     mut player_query: Query<&mut MovementIntent>,
 ) {
     let Ok(mut intent) = player_query.get_mut(movement.context) else { return };
-    let Ok(camera) = camera_query.single() else { return };
-
-    let input_vec = movement.value;
-    if input_vec.length_squared() > 0.001 {
-        let yaw_rot = Quat::from_rotation_y(camera.yaw);
-        let world_dir = yaw_rot * Vec3::new(input_vec.x, 0.0, -input_vec.y);
-        intent.direction = world_dir.normalize();
-    } else {
-        intent.direction = Vec3::ZERO;
-    }
+    intent.raw_input = movement.value;
 }
 
 fn stop_player_move(
@@ -193,6 +173,7 @@ fn stop_player_move(
     mut player_query: Query<&mut MovementIntent>,
 ) {
     if let Ok(mut intent) = player_query.get_mut(movement.context) {
+        intent.raw_input = Vec2::ZERO;
         intent.direction = Vec3::ZERO;
     }
 }
@@ -227,6 +208,69 @@ fn on_sprint_end(
 
 // --- Movement & Physics Systems ---
 
+type Active3dCameraQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Transform, Option<&'static ThirdPersonCamera>),
+    (With<Camera3d>, Without<Camera2d>),
+>;
+
+/// Continuously projects the player's raw 2D input into 3D world space relative to the active 3D camera's yaw.
+fn update_player_movement_direction(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mouse_button: Res<ButtonInput<MouseButton>>,
+    camera_query: Active3dCameraQuery,
+    mut player_query: Query<&mut MovementIntent, With<Player>>,
+) {
+    // When holding RMB to fly/navigate the free camera, suppress character WASD movement
+    if mouse_button.pressed(MouseButton::Right) {
+        for mut intent in &mut player_query {
+            intent.raw_input = Vec2::ZERO;
+            intent.direction = Vec3::ZERO;
+        }
+        return;
+    }
+
+    let Some((cam_tf, tpc_opt)) = camera_query.iter().find(|(_, tpc)| tpc.is_some()).or_else(|| camera_query.iter().next()) else { return };
+    let yaw = tpc_opt.map(|c| c.yaw).unwrap_or_else(|| {
+        let (y, _, _) = cam_tf.rotation.to_euler(EulerRot::YXZ);
+        y
+    });
+    let yaw_rot = Quat::from_rotation_y(yaw);
+
+    // Compute raw 2D input directly from keyboard (WASD & Arrows) or fallback
+    let mut kb_input = Vec2::ZERO;
+    if keyboard.pressed(KeyCode::KeyW) || keyboard.pressed(KeyCode::ArrowUp) {
+        kb_input.y += 1.0;
+    }
+    if keyboard.pressed(KeyCode::KeyS) || keyboard.pressed(KeyCode::ArrowDown) {
+        kb_input.y -= 1.0;
+    }
+    if keyboard.pressed(KeyCode::KeyD) || keyboard.pressed(KeyCode::ArrowRight) {
+        kb_input.x += 1.0;
+    }
+    if keyboard.pressed(KeyCode::KeyA) || keyboard.pressed(KeyCode::ArrowLeft) {
+        kb_input.x -= 1.0;
+    }
+
+    for mut intent in &mut player_query {
+        let active_input = if kb_input.length_squared() > 0.001 {
+            kb_input.normalize()
+        } else {
+            intent.raw_input
+        };
+
+        if active_input.length_squared() > 0.001 {
+            // raw_input.x is right (+X) / left (-X), raw_input.y is forward (-Z) / backward (+Z)
+            let world_dir = yaw_rot * Vec3::new(active_input.x, 0.0, -active_input.y);
+            intent.direction = world_dir.normalize();
+        } else {
+            intent.direction = Vec3::ZERO;
+        }
+    }
+}
+
+/// Rotates character smoothly toward its movement heading (local -Z aligned) using looking_to.
 fn character_rotation(
     time: Res<Time>,
     mut query: Query<(&MovementIntent, &CharacterController, &mut Transform)>,
@@ -236,8 +280,9 @@ fn character_rotation(
     for (intent, controller, mut transform) in &mut query {
         let horizontal_dir = Vec3::new(intent.direction.x, 0.0, intent.direction.z);
         if horizontal_dir.length_squared() > 0.001 {
-            let target_angle = horizontal_dir.x.atan2(horizontal_dir.z);
-            let target_rot = Quat::from_rotation_y(target_angle);
+            let target_rot = Transform::IDENTITY
+                .looking_to(horizontal_dir.normalize(), Vec3::Y)
+                .rotation;
             transform.rotation = transform
                 .rotation
                 .slerp(target_rot, (controller.rotation_speed * dt).clamp(0.0, 1.0));
@@ -248,200 +293,130 @@ fn character_rotation(
 fn character_movement(
     time: Res<Time>,
     obstacles: Query<(&Transform, &StaticObstacle), Without<CharacterController>>,
-    mut characters: Query<(&mut Transform, &MovementIntent, &mut CharacterController)>,
+    mut query: Query<(&MovementIntent, &mut CharacterController, &mut Transform)>,
 ) {
-    let dt = time.delta_secs().min(0.05);
+    let dt = time.delta_secs();
 
-    for (mut transform, intent, mut controller) in &mut characters {
-        // Update jump buffer & coyote timers
-        if controller.is_grounded {
-            controller.coyote_timer = 0.12;
-        } else {
-            controller.coyote_timer = (controller.coyote_timer - dt).max(0.0);
-        }
-
-        if controller.jump_buffer_timer > 0.0 {
-            controller.jump_buffer_timer = (controller.jump_buffer_timer - dt).max(0.0);
-            // Execute jump if buffered and within coyote/ground window
-            if controller.coyote_timer > 0.0 {
-                controller.velocity.y = controller.jump_impulse;
-                controller.is_grounded = false;
-                controller.jump_buffer_timer = 0.0;
-                controller.coyote_timer = 0.0;
-            }
-        }
-
-        // Horizontal velocity with acceleration/deceleration
-        let speed = if intent.is_sprinting {
+    for (intent, mut controller, mut transform) in &mut query {
+        // --- 1. Horizontal Velocity Integration & Deceleration ---
+        let target_speed = if intent.is_sprinting {
             controller.sprint_speed
         } else {
             controller.walk_speed
         };
-        let target_horiz = Vec3::new(intent.direction.x, 0.0, intent.direction.z) * speed;
-        let current_horiz = Vec3::new(controller.velocity.x, 0.0, controller.velocity.z);
-        let updated_horiz = current_horiz.move_towards(target_horiz, controller.acceleration * dt);
-        controller.velocity.x = updated_horiz.x;
-        controller.velocity.z = updated_horiz.z;
 
-        // Apply gravity
+        let target_velocity_h = intent.direction * target_speed;
+        let mut current_velocity_h = Vec3::new(controller.velocity.x, 0.0, controller.velocity.z);
+
+        current_velocity_h = current_velocity_h.move_towards(
+            target_velocity_h,
+            controller.acceleration * dt,
+        );
+
+        controller.velocity.x = current_velocity_h.x;
+        controller.velocity.z = current_velocity_h.z;
+
+        // --- 2. Ground & Stepping Detection via Proximity Sweeps ---
+        let feet_y = transform.translation.y - (controller.height * 0.5);
+        let mut highest_walkable_ground_y = 0.0;
+        let mut standing_on_obstacle = false;
+
+        for (obs_tf, obs) in &obstacles {
+            let obs_min = obs_tf.translation - obs.half_extents;
+            let obs_max = obs_tf.translation + obs.half_extents;
+
+            // Only check elevated obstacles (y > 0.05), ground plane is floor level 0.0
+            if obs_max.y > 0.05 {
+                let closest_x = transform.translation.x.clamp(obs_min.x, obs_max.x);
+                let closest_z = transform.translation.z.clamp(obs_min.z, obs_max.z);
+                let dist_sq = (transform.translation.x - closest_x).powi(2)
+                    + (transform.translation.z - closest_z).powi(2);
+
+                if dist_sq <= (controller.radius * 0.95).powi(2) {
+                    let top_surface_y = obs_max.y;
+                    let step_diff = top_surface_y - feet_y;
+
+                    if step_diff >= -0.15 && step_diff <= controller.max_step_height
+                        && top_surface_y > highest_walkable_ground_y
+                    {
+                        highest_walkable_ground_y = top_surface_y;
+                        standing_on_obstacle = true;
+                    }
+                }
+            }
+        }
+
+        let target_ground_y = highest_walkable_ground_y + (controller.height * 0.5);
+
+        // --- 3. Grounding & Coyote State ---
+        if transform.translation.y <= target_ground_y + 0.05 && controller.velocity.y <= 0.0 {
+            controller.is_grounded = true;
+            controller.coyote_timer = 0.12;
+            controller.velocity.y = 0.0;
+            // Smooth step-up snap
+            transform.translation.y = transform.translation.y.max(target_ground_y);
+        } else {
+            controller.is_grounded = false;
+            controller.coyote_timer = (controller.coyote_timer - dt).max(0.0);
+        }
+
+        // --- 4. Responsive Jump Buffer Execution ---
+        controller.jump_buffer_timer = (controller.jump_buffer_timer - dt).max(0.0);
+        if controller.jump_buffer_timer > 0.0 && (controller.is_grounded || controller.coyote_timer > 0.0) {
+            controller.velocity.y = controller.jump_impulse;
+            controller.is_grounded = false;
+            controller.coyote_timer = 0.0;
+            controller.jump_buffer_timer = 0.0;
+        }
+
+        // --- 5. Gravity Application ---
         if !controller.is_grounded {
             controller.velocity.y -= controller.gravity * dt;
         }
 
-        let half_height = controller.height / 2.0;
-        let radius = controller.radius;
+        // --- 6. Horizontal Capsule-to-Box AABB Obstacle Collision Resolution ---
+        let mut new_pos = transform.translation + controller.velocity * dt;
 
-        // 1. Horizontal movement with Step-Up support
-        let move_delta = Vec3::new(controller.velocity.x * dt, 0.0, controller.velocity.z * dt);
-        if move_delta.length_squared() > 0.00001 {
-            move_and_slide_horizontal(
-                &mut transform.translation,
-                move_delta,
-                radius,
-                half_height,
-                controller.max_step_height,
-                controller.is_grounded,
-                &obstacles,
-            );
-        }
+        for (obs_tf, obs) in &obstacles {
+            let obs_min = obs_tf.translation - obs.half_extents;
+            let obs_max = obs_tf.translation + obs.half_extents;
 
-        // 2. Vertical movement & grounding check
-        transform.translation.y += controller.velocity.y * dt;
-        controller.is_grounded = false;
+            // Only collide horizontally with obstacles above floor level
+            if obs_max.y > 0.1 {
+                let char_bottom = new_pos.y - (controller.height * 0.5) + controller.max_step_height;
+                let char_top = new_pos.y + (controller.height * 0.5);
 
-        let foot_y = transform.translation.y - half_height;
-        let head_y = transform.translation.y + half_height;
+                if char_bottom < obs_max.y && char_top > obs_min.y {
+                    let closest_x = new_pos.x.clamp(obs_min.x, obs_max.x);
+                    let closest_z = new_pos.z.clamp(obs_min.z, obs_max.z);
 
-        for (obs_trans, obs) in &obstacles {
-            let obs_pos = obs_trans.translation;
-            let obs_min_x = obs_pos.x - obs.half_extents.x;
-            let obs_max_x = obs_pos.x + obs.half_extents.x;
-            let obs_min_z = obs_pos.z - obs.half_extents.z;
-            let obs_max_z = obs_pos.z + obs.half_extents.z;
-            let obs_top = obs_pos.y + obs.half_extents.y;
-            let obs_bottom = obs_pos.y - obs.half_extents.y;
+                    let diff_x = new_pos.x - closest_x;
+                    let diff_z = new_pos.z - closest_z;
+                    let dist_sq = diff_x * diff_x + diff_z * diff_z;
 
-            // Check if player's horizontal bounds overlap the obstacle
-            let x_overlap = (transform.translation.x + radius) > obs_min_x
-                && (transform.translation.x - radius) < obs_max_x;
-            let z_overlap = (transform.translation.z + radius) > obs_min_z
-                && (transform.translation.z - radius) < obs_max_z;
+                    if dist_sq < (controller.radius * controller.radius) && dist_sq > 1e-6 {
+                        let dist = dist_sq.sqrt();
+                        let overlap = controller.radius - dist;
+                        let normal = Vec3::new(diff_x / dist, 0.0, diff_z / dist);
 
-            if x_overlap && z_overlap {
-                // Falling / Landing on floor
-                if controller.velocity.y <= 0.0
-                    && foot_y <= obs_top
-                    && (transform.translation.y >= obs_pos.y || foot_y >= obs_bottom)
-                {
-                    transform.translation.y = obs_top + half_height;
-                    controller.velocity.y = 0.0;
-                    controller.is_grounded = true;
-                }
-                // Hitting ceiling while jumping
-                else if controller.velocity.y > 0.0
-                    && head_y >= obs_bottom
-                    && transform.translation.y < obs_pos.y
-                {
-                    transform.translation.y = obs_bottom - half_height;
-                    controller.velocity.y = 0.0;
+                        new_pos += normal * overlap;
+
+                        let normal_dot_vel = controller.velocity.dot(normal);
+                        if normal_dot_vel < 0.0 {
+                            controller.velocity -= normal * normal_dot_vel;
+                        }
+                    }
                 }
             }
         }
 
-        // 3. Fallback respawn if falling into void
-        if transform.translation.y < -25.0 {
-            transform.translation = Vec3::new(0.0, 5.0, 0.0);
-            controller.velocity = Vec3::ZERO;
+        // Apply ground floor floor constraint
+        if new_pos.y < (controller.height * 0.5) && !standing_on_obstacle {
+            new_pos.y = controller.height * 0.5;
+            controller.velocity.y = 0.0;
+            controller.is_grounded = true;
         }
-    }
-}
 
-fn move_and_slide_horizontal(
-    pos: &mut Vec3,
-    delta: Vec3,
-    radius: f32,
-    half_height: f32,
-    max_step_height: f32,
-    was_grounded: bool,
-    obstacles: &Query<(&Transform, &StaticObstacle), Without<CharacterController>>,
-) {
-    let target_x = pos.x + delta.x;
-    let target_z = pos.z + delta.z;
-    let foot_y = pos.y - half_height;
-
-    let mut highest_step = 0.0f32;
-    let mut step_needed = false;
-
-    for (obs_trans, obs) in obstacles {
-        let obs_pos = obs_trans.translation;
-        let obs_top = obs_pos.y + obs.half_extents.y;
-        let obs_min_x = obs_pos.x - obs.half_extents.x;
-        let obs_max_x = obs_pos.x + obs.half_extents.x;
-        let obs_min_z = obs_pos.z - obs.half_extents.z;
-        let obs_max_z = obs_pos.z + obs.half_extents.z;
-
-        let x_overlap = (target_x + radius) > obs_min_x && (target_x - radius) < obs_max_x;
-        let z_overlap = (target_z + radius) > obs_min_z && (target_z - radius) < obs_max_z;
-
-        if x_overlap && z_overlap {
-            let step_height = obs_top - foot_y;
-            if was_grounded && step_height > 0.001 && step_height <= max_step_height {
-                step_needed = true;
-                highest_step = highest_step.max(step_height);
-            }
-        }
-    }
-
-    if step_needed {
-        pos.y += highest_step;
-        pos.x = target_x;
-        pos.z = target_z;
-        return;
-    }
-
-    // Move X
-    pos.x = target_x;
-    for (obs_trans, obs) in obstacles {
-        let obs_pos = obs_trans.translation;
-        let obs_top = obs_pos.y + obs.half_extents.y;
-        let obs_bottom = obs_pos.y - obs.half_extents.y;
-
-        if (pos.y + half_height) > obs_bottom && (pos.y - half_height) < obs_top - 0.05 {
-            let obs_min_x = obs_pos.x - obs.half_extents.x;
-            let obs_max_x = obs_pos.x + obs.half_extents.x;
-            let obs_min_z = obs_pos.z - obs.half_extents.z;
-            let obs_max_z = obs_pos.z + obs.half_extents.z;
-
-            if (pos.z + radius) > obs_min_z && (pos.z - radius) < obs_max_z {
-                if (pos.x + radius) > obs_min_x && pos.x < obs_pos.x {
-                    pos.x = obs_min_x - radius;
-                } else if (pos.x - radius) < obs_max_x && pos.x > obs_pos.x {
-                    pos.x = obs_max_x + radius;
-                }
-            }
-        }
-    }
-
-    // Move Z
-    pos.z = target_z;
-    for (obs_trans, obs) in obstacles {
-        let obs_pos = obs_trans.translation;
-        let obs_top = obs_pos.y + obs.half_extents.y;
-        let obs_bottom = obs_pos.y - obs.half_extents.y;
-
-        if (pos.y + half_height) > obs_bottom && (pos.y - half_height) < obs_top - 0.05 {
-            let obs_min_x = obs_pos.x - obs.half_extents.x;
-            let obs_max_x = obs_pos.x + obs.half_extents.x;
-            let obs_min_z = obs_pos.z - obs.half_extents.z;
-            let obs_max_z = obs_pos.z + obs.half_extents.z;
-
-            if (pos.x + radius) > obs_min_x && (pos.x - radius) < obs_max_x {
-                if (pos.z + radius) > obs_min_z && pos.z < obs_pos.z {
-                    pos.z = obs_min_z - radius;
-                } else if (pos.z - radius) < obs_max_z && pos.z > obs_pos.z {
-                    pos.z = obs_max_z + radius;
-                }
-            }
-        }
+        transform.translation = new_pos;
     }
 }

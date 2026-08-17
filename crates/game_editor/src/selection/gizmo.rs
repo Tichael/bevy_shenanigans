@@ -3,8 +3,9 @@ use bevy::gizmos::prelude::*;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use crate::pie::EditorSimulationMode;
 use crate::selection::SelectedEntity;
-use crate::viewport::{EditorViewportCamera, EditorViewportImage, EditorViewportPanel};
+use crate::viewport::{EditorCameraMode, EditorViewportCamera, EditorViewportImage, EditorViewportPanel};
 
 /// Coordinate space for transform manipulation.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,9 +69,13 @@ fn configure_gizmo_rendering(mut config_store: ResMut<GizmoConfigStore>) {
 fn handle_gizmo_hotkeys(
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    sim_mode: Option<Res<State<EditorSimulationMode>>>,
     gizmo_settings: Option<ResMut<TransformGizmoSettings>>,
     mut coord_space: ResMut<GizmoCoordinateSpace>,
 ) {
+    if sim_mode.is_some_and(|m| *m.get() == EditorSimulationMode::Play) {
+        return;
+    }
     if mouse.pressed(MouseButton::Right) {
         return;
     }
@@ -98,6 +103,8 @@ fn handle_gizmo_hotkeys(
 pub fn handle_gizmo_interaction(
     mouse: Res<ButtonInput<MouseButton>>,
     selected: Res<SelectedEntity>,
+    sim_mode: Option<Res<State<EditorSimulationMode>>>,
+    camera_mode: Option<Res<EditorCameraMode>>,
     coord_space: Res<GizmoCoordinateSpace>,
     gizmo_settings: Option<Res<TransformGizmoSettings>>,
     panel_query: Query<&RelativeCursorPosition, With<EditorViewportPanel>>,
@@ -106,6 +113,15 @@ pub fn handle_gizmo_interaction(
     mut transforms: Query<(&mut Transform, &GlobalTransform)>,
     mut drag_state: ResMut<ActiveGizmoDrag>,
 ) {
+    let is_locked_play = sim_mode.as_ref().is_some_and(|m| *m.get() == EditorSimulationMode::Play)
+        && camera_mode.as_ref().is_some_and(|c| **c == EditorCameraMode::GameCamera);
+
+    if is_locked_play {
+        drag_state.is_dragging = false;
+        drag_state.axis = None;
+        return;
+    }
+
     let Some(selected_entity) = selected.0 else {
         drag_state.is_dragging = false;
         drag_state.axis = None;
@@ -303,8 +319,11 @@ pub fn handle_gizmo_interaction(
 }
 
 /// Visualizes the interactive 3D Transform Gizmo and selection highlight over the selected entity.
+#[allow(clippy::too_many_arguments)]
 fn draw_editor_transform_gizmos(
     selected: Res<SelectedEntity>,
+    sim_mode: Option<Res<State<EditorSimulationMode>>>,
+    camera_mode: Option<Res<EditorCameraMode>>,
     coord_space: Res<GizmoCoordinateSpace>,
     gizmo_settings: Option<Res<TransformGizmoSettings>>,
     drag_state: Res<ActiveGizmoDrag>,
@@ -312,6 +331,13 @@ fn draw_editor_transform_gizmos(
     camera_query: Query<&GlobalTransform, With<EditorViewportCamera>>,
     mut gizmos: Gizmos,
 ) {
+    let is_locked_play = sim_mode.as_ref().is_some_and(|m| *m.get() == EditorSimulationMode::Play)
+        && camera_mode.as_ref().is_some_and(|c| **c == EditorCameraMode::GameCamera);
+
+    if is_locked_play {
+        return;
+    }
+
     let Some(entity) = selected.0 else { return };
     let Ok((global_transform, aabb_opt)) = transforms.get(entity) else { return };
 

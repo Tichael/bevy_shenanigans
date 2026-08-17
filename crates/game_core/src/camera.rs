@@ -14,8 +14,7 @@ impl Plugin for CameraPlugin {
             .add_observer(on_camera_zoom.run_if(|sim: Res<GameSimulationState>| sim.0))
             .add_observer(on_cursor_release.run_if(|sim: Res<GameSimulationState>| sim.0))
             .add_observer(on_cursor_lock.run_if(|sim: Res<GameSimulationState>| sim.0))
-            .add_systems(Startup, setup_camera)
-            .add_systems(Update, (update_camera_transform, sync_camera_active));
+            .add_systems(Update, update_camera_transform);
     }
 }
 
@@ -53,6 +52,7 @@ pub struct ThirdPersonCamera {
     pub zoom_speed: f32,
     pub target_offset: Vec3,
     pub cursor_locked: bool,
+    pub is_active: bool,
 }
 
 impl Default for ThirdPersonCamera {
@@ -69,20 +69,17 @@ impl Default for ThirdPersonCamera {
             zoom_speed: 0.8,
             target_offset: Vec3::new(0.0, 1.4, 0.0),
             cursor_locked: true,
+            is_active: true,
         }
     }
 }
 
-fn setup_camera(mut commands: Commands, sim_state: Option<Res<GameSimulationState>>) {
-    let is_active = sim_state.map(|s| s.0).unwrap_or(true);
-    commands.spawn((
+/// Helper function to construct standard gameplay 3rd person camera component bundle.
+pub fn gameplay_camera_bundle(transform: Transform) -> impl Bundle {
+    (
         Name::new("Gameplay 3rd Person Camera"),
         Camera3d::default(),
-        Camera {
-            is_active,
-            ..default()
-        },
-        Transform::from_xyz(0.0, 5.0, 10.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
+        transform,
         ThirdPersonCamera::default(),
         actions!(ThirdPersonCamera[
             (
@@ -106,19 +103,7 @@ fn setup_camera(mut commands: Commands, sim_state: Option<Res<GameSimulationStat
                 bindings![MouseButton::Left],
             ),
         ]),
-    ));
-}
-
-/// Syncs the gameplay camera's `is_active` status with `GameSimulationState`.
-fn sync_camera_active(
-    sim_state: Res<GameSimulationState>,
-    mut camera_query: Query<&mut Camera, With<ThirdPersonCamera>>,
-) {
-    if sim_state.is_changed() {
-        for mut camera in &mut camera_query {
-            camera.is_active = sim_state.0;
-        }
-    }
+    )
 }
 
 // --- Observers for Camera & Cursor Actions ---
@@ -128,7 +113,7 @@ fn on_camera_look(
     mut camera_query: Query<&mut ThirdPersonCamera>,
 ) {
     let Ok(mut camera) = camera_query.get_mut(look.context) else { return };
-    if camera.cursor_locked {
+    if camera.is_active && camera.cursor_locked {
         let delta = look.value;
         camera.yaw -= delta.x * camera.sensitivity;
         camera.pitch -= delta.y * camera.sensitivity;
@@ -141,6 +126,9 @@ fn on_camera_zoom(
     mut camera_query: Query<&mut ThirdPersonCamera>,
 ) {
     let Ok(mut camera) = camera_query.get_mut(zoom.context) else { return };
+    if !camera.is_active {
+        return;
+    }
     let scroll = zoom.value;
     if scroll.abs() > 0.001 {
         camera.distance -= scroll * camera.zoom_speed;
@@ -153,12 +141,13 @@ fn on_cursor_release(
     mut camera_query: Query<&mut ThirdPersonCamera>,
     mut cursor_options_query: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    let Ok(mut camera) = camera_query.single_mut() else { return };
-    let Ok(mut cursor_options) = cursor_options_query.single_mut() else { return };
-
-    camera.cursor_locked = false;
-    cursor_options.grab_mode = CursorGrabMode::None;
-    cursor_options.visible = true;
+    for mut camera in &mut camera_query {
+        camera.cursor_locked = false;
+    }
+    if let Ok(mut cursor_options) = cursor_options_query.single_mut() {
+        cursor_options.grab_mode = CursorGrabMode::None;
+        cursor_options.visible = true;
+    }
 }
 
 fn on_cursor_lock(
@@ -166,11 +155,14 @@ fn on_cursor_lock(
     mut camera_query: Query<&mut ThirdPersonCamera>,
     mut cursor_options_query: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    let Ok(mut camera) = camera_query.single_mut() else { return };
-    let Ok(mut cursor_options) = cursor_options_query.single_mut() else { return };
-
-    if !camera.cursor_locked {
-        camera.cursor_locked = true;
+    let mut any_active = false;
+    for mut camera in &mut camera_query {
+        if camera.is_active {
+            camera.cursor_locked = true;
+            any_active = true;
+        }
+    }
+    if any_active && let Ok(mut cursor_options) = cursor_options_query.single_mut() {
         cursor_options.grab_mode = CursorGrabMode::Locked;
         cursor_options.visible = false;
     }
@@ -179,18 +171,21 @@ fn on_cursor_lock(
 fn update_camera_transform(
     sim_state: Res<GameSimulationState>,
     player_query: Query<&Transform, (With<Player>, Without<ThirdPersonCamera>)>,
-    mut camera_query: Query<(&ThirdPersonCamera, &mut Transform)>,
+    mut camera_query: Query<(&ThirdPersonCamera, &mut Transform), With<Camera3d>>,
 ) {
     if !sim_state.0 {
         return;
     }
     let Ok(player_transform) = player_query.single() else { return };
-    let Ok((camera, mut cam_transform)) = camera_query.single_mut() else { return };
+    for (camera, mut cam_transform) in &mut camera_query {
+        if !camera.is_active {
+            continue;
+        }
+        let target = player_transform.translation + camera.target_offset;
+        let rotation = Quat::from_euler(EulerRot::YXZ, camera.yaw, camera.pitch, 0.0);
+        let offset = rotation * Vec3::new(0.0, 0.0, camera.distance);
 
-    let target = player_transform.translation + camera.target_offset;
-    let rotation = Quat::from_euler(EulerRot::YXZ, camera.yaw, camera.pitch, 0.0);
-    let offset = rotation * Vec3::new(0.0, 0.0, camera.distance);
-
-    cam_transform.translation = target + offset;
-    cam_transform.look_at(target, Vec3::Y);
+        cam_transform.translation = target + offset;
+        cam_transform.look_at(target, Vec3::Y);
+    }
 }

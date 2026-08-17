@@ -5,6 +5,9 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseBu
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy_enhanced_input::prelude::*;
+use game_core::camera::{CameraLookAction, CameraZoomAction, CursorLockAction, CursorReleaseAction};
+use game_core::ThirdPersonCamera;
 
 use super::rtt::{EditorViewportImage, EditorViewportPanel};
 
@@ -36,7 +39,9 @@ impl Default for EditorFlyCamera {
     }
 }
 
-/// Active Camera Mode in the Editor.
+/// Active Camera Mode in the Editor:
+/// - `GameCamera`: Camera is locked to the third-person character controller.
+/// - `FreeCamera`: Camera is unlocked for free-flight navigation.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EditorCameraMode {
     #[default]
@@ -68,6 +73,7 @@ fn setup_editor_camera(mut commands: Commands, viewport_image: Res<EditorViewpor
         RenderTarget::Image(viewport_image.handle.clone().into()),
         Camera {
             order: 0,
+            is_active: true,
             ..default()
         },
         Transform::from_translation(initial_pos).with_rotation(initial_rot),
@@ -76,6 +82,35 @@ fn setup_editor_camera(mut commands: Commands, viewport_image: Res<EditorViewpor
             pitch,
             ..default()
         },
+        ThirdPersonCamera {
+            yaw,
+            pitch,
+            is_active: false,
+            cursor_locked: false,
+            ..default()
+        },
+        actions!(ThirdPersonCamera[
+            (
+                Action::<CameraLookAction>::new(),
+                bindings![
+                    (Binding::mouse_motion(),),
+                    (GamepadAxis::RightStickX, Scale::splat(15.0), DeadZone::default()),
+                    (GamepadAxis::RightStickY, SwizzleAxis::YXZ, Scale::splat(15.0), DeadZone::default()),
+                ],
+            ),
+            (
+                Action::<CameraZoomAction>::new(),
+                bindings![(Binding::mouse_wheel(), SwizzleAxis::YXZ)],
+            ),
+            (
+                Action::<CursorReleaseAction>::new(),
+                bindings![KeyCode::Escape],
+            ),
+            (
+                Action::<CursorLockAction>::new(),
+                bindings![MouseButton::Left],
+            ),
+        ]),
         TransformGizmoCamera,
         RenderLayers::layer(0).with(1),
         EditorViewportCamera,
@@ -90,16 +125,22 @@ fn setup_editor_camera(mut commands: Commands, viewport_image: Res<EditorViewpor
 #[allow(clippy::too_many_arguments)]
 fn editor_flycam_controller(
     time: Res<Time>,
+    camera_mode: Res<EditorCameraMode>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse_button: Res<ButtonInput<MouseButton>>,
     mouse_motion: Res<AccumulatedMouseMotion>,
     mouse_scroll: Res<AccumulatedMouseScroll>,
     panel_query: Query<&RelativeCursorPosition, With<EditorViewportPanel>>,
     mut window_query: Query<&mut CursorOptions, With<PrimaryWindow>>,
-    mut camera_query: Query<(&mut Transform, &mut EditorFlyCamera), With<EditorViewportCamera>>,
+    mut camera_query: Query<(&mut Transform, &mut EditorFlyCamera, Option<&mut ThirdPersonCamera>), With<EditorViewportCamera>>,
 ) {
+    // When Game Follow Camera is active during play, flycam flight movement is disabled
+    if *camera_mode == EditorCameraMode::GameCamera {
+        return;
+    }
+
     let Ok(mut cursor_options) = window_query.single_mut() else { return };
-    let Ok((mut transform, mut cam)) = camera_query.single_mut() else { return };
+    let Ok((mut transform, mut cam, mut tpc_opt)) = camera_query.single_mut() else { return };
     let Ok(rel_pos) = panel_query.single() else { return };
 
     let dt = time.delta_secs();
@@ -132,6 +173,12 @@ fn editor_flycam_controller(
             cam.yaw -= motion.x * cam.sensitivity;
             cam.pitch = (cam.pitch - motion.y * cam.sensitivity).clamp(-1.54, 1.54);
             transform.rotation = Quat::from_euler(EulerRot::YXZ, cam.yaw, cam.pitch, 0.0);
+
+            // Sync with ThirdPersonCamera yaw so player movement matches flycam look direction
+            if let Some(ref mut tpc) = tpc_opt {
+                tpc.yaw = cam.yaw;
+                tpc.pitch = cam.pitch;
+            }
         }
 
         // Movement Speed
@@ -177,15 +224,43 @@ fn editor_flycam_controller(
     }
 }
 
-/// Allows hotkey toggling between FreeCamera and GameCamera during editing or simulation (hotkey: F8 / Backquote).
+/// Allows hotkey toggling between FreeCamera (unlocked) and GameCamera (locked) during editing or simulation (hotkey: F8 / Backquote).
 fn toggle_camera_mode(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut camera_mode: ResMut<EditorCameraMode>,
+    mut window_query: Query<&mut CursorOptions, With<PrimaryWindow>>,
+    mut camera_query: Query<(&Transform, &mut ThirdPersonCamera, &mut EditorFlyCamera), With<EditorViewportCamera>>,
 ) {
     if keyboard.just_pressed(KeyCode::F8) || keyboard.just_pressed(KeyCode::Backquote) {
         *camera_mode = match *camera_mode {
-            EditorCameraMode::FreeCamera => EditorCameraMode::GameCamera,
-            EditorCameraMode::GameCamera => EditorCameraMode::FreeCamera,
+            EditorCameraMode::FreeCamera => {
+                if let Ok((cam_tf, mut tpc, _)) = camera_query.single_mut() {
+                    let (yaw, pitch, _) = cam_tf.rotation.to_euler(EulerRot::YXZ);
+                    tpc.yaw = yaw;
+                    tpc.pitch = pitch;
+                    tpc.is_active = true;
+                    tpc.cursor_locked = true;
+                }
+                if let Ok(mut cursor_options) = window_query.single_mut() {
+                    cursor_options.grab_mode = CursorGrabMode::Locked;
+                    cursor_options.visible = false;
+                }
+                EditorCameraMode::GameCamera
+            }
+            EditorCameraMode::GameCamera => {
+                if let Ok((cam_tf, mut tpc, mut fly_cam)) = camera_query.single_mut() {
+                    let (yaw, pitch, _) = cam_tf.rotation.to_euler(EulerRot::YXZ);
+                    fly_cam.yaw = yaw;
+                    fly_cam.pitch = pitch;
+                    tpc.is_active = false;
+                    tpc.cursor_locked = false;
+                }
+                if let Ok(mut cursor_options) = window_query.single_mut() {
+                    cursor_options.grab_mode = CursorGrabMode::None;
+                    cursor_options.visible = true;
+                }
+                EditorCameraMode::FreeCamera
+            }
         };
     }
 }

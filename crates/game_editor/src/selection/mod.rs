@@ -6,7 +6,8 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 pub use gizmo::{ActiveGizmoDrag, GizmoPlugin};
-use crate::viewport::{EditorFlyCamera, EditorViewportCamera, EditorViewportImage, EditorViewportPanel};
+use crate::pie::EditorSimulationMode;
+use crate::viewport::{EditorCameraMode, EditorFlyCamera, EditorViewportCamera, EditorViewportImage, EditorViewportPanel};
 
 /// Active selected entity in the editor.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,6 +36,8 @@ fn handle_viewport_click_selection(
     mut commands: Commands,
     mouse_button: Res<ButtonInput<MouseButton>>,
     mut selected: ResMut<SelectedEntity>,
+    sim_mode: Option<Res<State<EditorSimulationMode>>>,
+    camera_mode: Option<Res<EditorCameraMode>>,
     drag_state: Res<ActiveGizmoDrag>,
     panel_query: Query<&RelativeCursorPosition, With<EditorViewportPanel>>,
     camera_query: Query<(&Camera, &GlobalTransform), With<EditorViewportCamera>>,
@@ -42,8 +45,15 @@ fn handle_viewport_click_selection(
     mut raycast: MeshRayCast,
     selectable_query: Query<Entity, (With<Mesh3d>, With<Transform>)>,
 ) {
-    // If actively dragging a gizmo handle or using right-click flycam, skip mesh selection
-    if drag_state.is_dragging || !mouse_button.just_pressed(MouseButton::Left) || mouse_button.pressed(MouseButton::Right) {
+    // In Play mode, only allow selection when camera is Unlocked (FreeCamera)
+    let is_locked_play = sim_mode.as_ref().is_some_and(|m| *m.get() == EditorSimulationMode::Play)
+        && camera_mode.as_ref().is_some_and(|c| **c == EditorCameraMode::GameCamera);
+
+    if is_locked_play
+        || drag_state.is_dragging
+        || !mouse_button.just_pressed(MouseButton::Left)
+        || mouse_button.pressed(MouseButton::Right)
+    {
         return;
     }
 
@@ -93,12 +103,17 @@ fn handle_viewport_click_selection(
     }
 }
 
-/// Allows deleting selected entity via Delete key.
+/// Allows deleting selected entity via Delete key (only in Edit mode).
 fn handle_selection_actions(
     keyboard: Res<ButtonInput<KeyCode>>,
+    sim_mode: Option<Res<State<EditorSimulationMode>>>,
     mut commands: Commands,
     mut selected: ResMut<SelectedEntity>,
 ) {
+    if sim_mode.is_some_and(|m| *m.get() == EditorSimulationMode::Play) {
+        return;
+    }
+
     if keyboard.just_pressed(KeyCode::Delete)
         && let Some(entity) = selected.0.take()
     {

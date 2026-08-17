@@ -2,7 +2,9 @@ use bevy::gizmos::prelude::*;
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
+use game_core::ThirdPersonCamera;
 
+use crate::pie::{EditorSimulationMode, StepSimulationRequest};
 use crate::selection::SelectedEntity;
 use crate::selection::gizmo::GizmoCoordinateSpace;
 use crate::ui::theme::EditorTheme;
@@ -32,14 +34,25 @@ pub struct ViewportResolutionText;
 #[derive(Component)]
 pub struct ViewportHudText;
 
+/// Marker component for mode status badge text in top right.
+#[derive(Component)]
+pub struct ModeBadgeText;
+
+/// Marker component for mode status badge container node in top right.
+#[derive(Component)]
+pub struct ModeBadgeContainer;
+
 /// Component tagging quick toolbar action buttons.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarButton {
+    Play,
+    Pause,
+    Step,
     Translate,
     Rotate,
     Scale,
     CoordSpace,
-    FlyCam,
+    CamMode,
 }
 
 type HierarchyEntitiesQuery<'w, 's> = Query<
@@ -76,6 +89,7 @@ impl Plugin for ShellPlugin {
                     update_status_bar,
                     update_viewport_hud,
                     update_toolbar_buttons,
+                    update_mode_badge,
                     handle_toolbar_clicks,
                     handle_hierarchy_item_clicks,
                     handle_ui_scroll,
@@ -152,7 +166,7 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         ));
                     });
 
-                // Center: Quick Toolbar Buttons (Gizmos & Camera)
+                // Center: Quick Toolbar Buttons (PIE Simulation & Gizmos)
                 header
                     .spawn(Node {
                         flex_direction: FlexDirection::Row,
@@ -161,41 +175,53 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         ..default()
                     })
                     .with_children(|toolbar| {
+                        // PIE Controls
+                        spawn_tool_badge(toolbar, ToolbarButton::Play, "[F5] Play", Color::srgba(0.18, 0.55, 0.28, 0.8), EditorTheme::TEXT_PRIMARY);
+                        spawn_tool_badge(toolbar, ToolbarButton::Pause, "[F6] Pause", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
+                        spawn_tool_badge(toolbar, ToolbarButton::Step, "[F7] Step", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
+
+                        // Separator
+                        toolbar.spawn((
+                            Node {
+                                width: Val::Px(1.0),
+                                height: Val::Px(16.0),
+                                margin: UiRect::axes(Val::Px(4.0), Val::Px(0.0)),
+                                ..default()
+                            },
+                            BackgroundColor(EditorTheme::BORDER_COLOR),
+                        ));
+
+                        // Transform Tools
                         spawn_tool_badge(toolbar, ToolbarButton::Translate, "[W] Translate", EditorTheme::BG_BUTTON_ACTIVE, EditorTheme::TEXT_PRIMARY);
                         spawn_tool_badge(toolbar, ToolbarButton::Rotate, "[E] Rotate", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
                         spawn_tool_badge(toolbar, ToolbarButton::Scale, "[R] Scale", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
                         spawn_tool_badge(toolbar, ToolbarButton::CoordSpace, "[Q] World", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
-                        spawn_tool_badge(toolbar, ToolbarButton::FlyCam, "[RMB + WASD] FlyCam", EditorTheme::BG_BUTTON, EditorTheme::TEXT_WARNING);
+                        spawn_tool_badge(toolbar, ToolbarButton::CamMode, "[F8] Lock (GameCam)", EditorTheme::BG_BUTTON, EditorTheme::TEXT_WARNING);
                     });
 
-                // Right: Mode Badge
+                // Right: Dynamic Mode Status Badge
                 header
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(8.0),
-                        ..default()
-                    })
-                    .with_children(|right_header| {
-                        right_header.spawn((
-                            Node {
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
+                    .spawn((
+                        Node {
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                            padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.2, 0.6, 0.3, 0.25)),
+                        BorderColor::all(EditorTheme::TEXT_SUCCESS),
+                        ModeBadgeContainer,
+                    ))
+                    .with_children(|badge| {
+                        badge.spawn((
+                            Text::new("[EDIT MODE]"),
+                            TextFont {
+                                font_size: FontSize::Px(11.0),
                                 ..default()
                             },
-                            BackgroundColor(Color::srgba(0.2, 0.6, 0.3, 0.25)),
-                            BorderColor::all(EditorTheme::TEXT_SUCCESS),
-                        )).with_children(|badge| {
-                            badge.spawn((
-                                Text::new("[EDIT MODE]"),
-                                TextFont {
-                                    font_size: FontSize::Px(11.0),
-                                    ..default()
-                                },
-                                TextColor(EditorTheme::TEXT_SUCCESS),
-                            ));
-                        });
+                            TextColor(EditorTheme::TEXT_SUCCESS),
+                            ModeBadgeText,
+                        ));
                     });
             });
 
@@ -319,7 +345,7 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                             BorderColor::all(EditorTheme::BORDER_COLOR),
                         )).with_children(|hud| {
                             hud.spawn((
-                                Text::new("3D Viewport  |  Flycam: Hold Right Mouse + WASD  |  Gizmo: Translate [W]"),
+                                Text::new("3D Viewport  |  Flycam: Hold RMB + WASD  |  Gizmo: Translate [W]"),
                                 TextFont {
                                     font_size: FontSize::Px(11.0),
                                     ..default()
@@ -451,37 +477,49 @@ fn spawn_tool_badge(parent: &mut ChildSpawnerCommands, button_type: ToolbarButto
         });
 }
 
-/// Updates the dynamic visual state of toolbar buttons (Translate, Rotate, Scale, World/Local, FlyCam).
+/// Updates the dynamic visual state of toolbar buttons (Play/Stop, Pause, Step, Translate, Rotate, Scale, World/Local, CamMode).
 fn update_toolbar_buttons(
+    sim_mode: Res<State<EditorSimulationMode>>,
+    camera_mode: Res<EditorCameraMode>,
     gizmo_settings: Option<Res<TransformGizmoSettings>>,
     coord_space: Res<GizmoCoordinateSpace>,
-    fly_cam_query: Query<&EditorFlyCamera, With<EditorViewportCamera>>,
     mut buttons: Query<(&ToolbarButton, &mut BackgroundColor, &Children)>,
     mut text_query: Query<(&mut Text, &mut TextColor)>,
 ) {
     let mode = gizmo_settings.map(|s| s.mode).unwrap_or(TransformGizmoMode::Translate);
-    let is_flying = fly_cam_query.single().map(|c| c.is_flying).unwrap_or(false);
+    let current_sim = *sim_mode.get();
 
     for (btn, mut bg, children) in &mut buttons {
-        let (is_active, label_text) = match btn {
-            ToolbarButton::Translate => (mode == TransformGizmoMode::Translate, "[W] Translate".to_string()),
-            ToolbarButton::Rotate => (mode == TransformGizmoMode::Rotate, "[E] Rotate".to_string()),
-            ToolbarButton::Scale => (mode == TransformGizmoMode::Scale, "[R] Scale".to_string()),
+        let (is_active, label_text, custom_bg, custom_fg) = match btn {
+            ToolbarButton::Play => match current_sim {
+                EditorSimulationMode::Edit => (false, "[F5] Play".to_string(), Some(Color::srgba(0.18, 0.55, 0.28, 0.8)), Some(EditorTheme::TEXT_PRIMARY)),
+                EditorSimulationMode::Play | EditorSimulationMode::Paused => (true, "[F5] Stop".to_string(), Some(Color::srgba(0.75, 0.25, 0.25, 0.85)), Some(EditorTheme::TEXT_PRIMARY)),
+            },
+            ToolbarButton::Pause => (current_sim == EditorSimulationMode::Paused, "[F6] Pause".to_string(), None, None),
+            ToolbarButton::Step => (false, "[F7] Step".to_string(), None, None),
+            ToolbarButton::Translate => (mode == TransformGizmoMode::Translate, "[W] Translate".to_string(), None, None),
+            ToolbarButton::Rotate => (mode == TransformGizmoMode::Rotate, "[E] Rotate".to_string(), None, None),
+            ToolbarButton::Scale => (mode == TransformGizmoMode::Scale, "[R] Scale".to_string(), None, None),
             ToolbarButton::CoordSpace => {
                 if mode == TransformGizmoMode::Scale {
                     // Temporarily display and highlight Local space when Scale tool is active
-                    (true, "[Q] Local (Scale)".to_string())
+                    (true, "[Q] Local (Scale)".to_string(), None, None)
                 } else {
                     match *coord_space {
-                        GizmoCoordinateSpace::World => (false, "[Q] World".to_string()),
-                        GizmoCoordinateSpace::Local => (true, "[Q] Local".to_string()),
+                        GizmoCoordinateSpace::World => (false, "[Q] World".to_string(), None, None),
+                        GizmoCoordinateSpace::Local => (true, "[Q] Local".to_string(), None, None),
                     }
                 }
             }
-            ToolbarButton::FlyCam => (is_flying, "[RMB + WASD] FlyCam".to_string()),
+            ToolbarButton::CamMode => match *camera_mode {
+                EditorCameraMode::GameCamera => (true, "[F8] Lock (GameCam)".to_string(), None, Some(EditorTheme::TEXT_WARNING)),
+                EditorCameraMode::FreeCamera => (false, "[F8] Unlock (FreeCam)".to_string(), None, Some(EditorTheme::TEXT_SECONDARY)),
+            },
         };
 
-        if is_active {
+        if let Some(custom_color) = custom_bg {
+            *bg = BackgroundColor(custom_color);
+        } else if is_active {
             *bg = BackgroundColor(EditorTheme::BG_BUTTON_ACTIVE);
         } else {
             *bg = BackgroundColor(EditorTheme::BG_BUTTON);
@@ -490,10 +528,10 @@ fn update_toolbar_buttons(
         for child in children.iter() {
             if let Ok((mut text, mut color)) = text_query.get_mut(child) {
                 text.0 = label_text.clone();
-                if is_active {
+                if let Some(cfg) = custom_fg {
+                    *color = TextColor(cfg);
+                } else if is_active {
                     *color = TextColor(EditorTheme::TEXT_PRIMARY);
-                } else if matches!(btn, ToolbarButton::FlyCam) {
-                    *color = TextColor(EditorTheme::TEXT_WARNING);
                 } else {
                     *color = TextColor(EditorTheme::TEXT_SECONDARY);
                 }
@@ -502,8 +540,49 @@ fn update_toolbar_buttons(
     }
 }
 
-/// Allows clicking toolbar buttons to toggle gizmo mode and coordinate space.
+/// Updates the dynamic top-right status mode badge (Edit, Play, Paused).
+fn update_mode_badge(
+    sim_mode: Res<State<EditorSimulationMode>>,
+    mut badge_container: Query<(&mut BackgroundColor, &mut BorderColor), With<ModeBadgeContainer>>,
+    mut badge_text: Query<(&mut Text, &mut TextColor), With<ModeBadgeText>>,
+) {
+    if !sim_mode.is_changed() {
+        return;
+    }
+
+    let Ok((mut bg, mut border)) = badge_container.single_mut() else { return };
+    let Ok((mut text, mut text_color)) = badge_text.single_mut() else { return };
+
+    match *sim_mode.get() {
+        EditorSimulationMode::Edit => {
+            text.0 = "[EDIT MODE]".to_string();
+            *text_color = TextColor(EditorTheme::TEXT_SUCCESS);
+            *bg = BackgroundColor(Color::srgba(0.2, 0.6, 0.3, 0.25));
+            *border = BorderColor::all(EditorTheme::TEXT_SUCCESS);
+        }
+        EditorSimulationMode::Play => {
+            text.0 = "[PLAYING (F5: Stop)]".to_string();
+            *text_color = TextColor(EditorTheme::TEXT_ACCENT);
+            *bg = BackgroundColor(Color::srgba(0.2, 0.5, 0.8, 0.35));
+            *border = BorderColor::all(EditorTheme::TEXT_ACCENT);
+        }
+        EditorSimulationMode::Paused => {
+            text.0 = "[PAUSED (F7: Step)]".to_string();
+            *text_color = TextColor(EditorTheme::TEXT_WARNING);
+            *bg = BackgroundColor(Color::srgba(0.8, 0.6, 0.1, 0.35));
+            *border = BorderColor::all(EditorTheme::TEXT_WARNING);
+        }
+    }
+}
+
+/// Allows clicking toolbar buttons to toggle simulation modes, gizmo mode, coordinate space, and camera mode.
+#[allow(clippy::too_many_arguments)]
 fn handle_toolbar_clicks(
+    sim_mode: Res<State<EditorSimulationMode>>,
+    mut next_sim_mode: ResMut<NextState<EditorSimulationMode>>,
+    mut step_request: ResMut<StepSimulationRequest>,
+    mut camera_mode: ResMut<EditorCameraMode>,
+    mut camera_query: Query<(&Transform, &mut ThirdPersonCamera, &mut EditorFlyCamera), With<EditorViewportCamera>>,
     mut gizmo_settings: Option<ResMut<TransformGizmoSettings>>,
     mut coord_space: ResMut<GizmoCoordinateSpace>,
     interactions: ToolbarInteractionQuery,
@@ -511,6 +590,28 @@ fn handle_toolbar_clicks(
     for (interaction, btn) in &interactions {
         if *interaction == Interaction::Pressed {
             match btn {
+                ToolbarButton::Play => match sim_mode.get() {
+                    EditorSimulationMode::Edit => {
+                        next_sim_mode.set(EditorSimulationMode::Play);
+                    }
+                    EditorSimulationMode::Play | EditorSimulationMode::Paused => {
+                        next_sim_mode.set(EditorSimulationMode::Edit);
+                    }
+                },
+                ToolbarButton::Pause => match sim_mode.get() {
+                    EditorSimulationMode::Play => {
+                        next_sim_mode.set(EditorSimulationMode::Paused);
+                    }
+                    EditorSimulationMode::Paused => {
+                        next_sim_mode.set(EditorSimulationMode::Play);
+                    }
+                    EditorSimulationMode::Edit => {}
+                },
+                ToolbarButton::Step => {
+                    if *sim_mode.get() == EditorSimulationMode::Paused {
+                        step_request.request();
+                    }
+                }
                 ToolbarButton::Translate => {
                     if let Some(ref mut s) = gizmo_settings {
                         s.mode = TransformGizmoMode::Translate;
@@ -532,7 +633,30 @@ fn handle_toolbar_clicks(
                         GizmoCoordinateSpace::Local => GizmoCoordinateSpace::World,
                     };
                 }
-                ToolbarButton::FlyCam => {}
+                ToolbarButton::CamMode => {
+                    *camera_mode = match *camera_mode {
+                        EditorCameraMode::FreeCamera => {
+                            if let Ok((cam_tf, mut tpc, _)) = camera_query.single_mut() {
+                                let (yaw, pitch, _) = cam_tf.rotation.to_euler(EulerRot::YXZ);
+                                tpc.yaw = yaw;
+                                tpc.pitch = pitch;
+                                tpc.is_active = true;
+                                tpc.cursor_locked = true;
+                            }
+                            EditorCameraMode::GameCamera
+                        }
+                        EditorCameraMode::GameCamera => {
+                            if let Ok((cam_tf, mut tpc, mut fly_cam)) = camera_query.single_mut() {
+                                let (yaw, pitch, _) = cam_tf.rotation.to_euler(EulerRot::YXZ);
+                                fly_cam.yaw = yaw;
+                                fly_cam.pitch = pitch;
+                                tpc.is_active = false;
+                                tpc.cursor_locked = false;
+                            }
+                            EditorCameraMode::FreeCamera
+                        }
+                    };
+                }
             }
         }
     }
@@ -765,18 +889,34 @@ fn update_inspector_panel(
 }
 
 fn update_status_bar(
+    sim_mode: Res<State<EditorSimulationMode>>,
+    camera_mode: Res<EditorCameraMode>,
     selected: Res<SelectedEntity>,
     viewport_image: Res<EditorViewportImage>,
     mut status_query: Query<&mut Text, (With<StatusBarText>, Without<ViewportResolutionText>)>,
     mut res_query: Query<&mut Text, (With<ViewportResolutionText>, Without<StatusBarText>)>,
 ) {
-    if selected.is_changed()
+    if (selected.is_changed() || sim_mode.is_changed() || camera_mode.is_changed())
         && let Ok(mut text) = status_query.single_mut()
     {
-        if let Some(entity) = selected.0 {
-            text.0 = format!("[SELECTED] {:?}  |  [W/E/R] Gizmo  |  [F] Focus  |  [Del] Delete", entity);
-        } else {
-            text.0 = "[READY] Layer 0: Game Geometry  |  Layer 1: Infinite Grid & Gizmos  |  Click in Viewport or Hierarchy".into();
+        match *sim_mode.get() {
+            EditorSimulationMode::Edit => {
+                if let Some(entity) = selected.0 {
+                    text.0 = format!("[SELECTED] {:?}  |  [W/E/R] Gizmo  |  [F] Focus  |  [Del] Delete  |  [F5] Play", entity);
+                } else {
+                    text.0 = "[EDIT MODE] Click in Viewport or Hierarchy  |  [F5] Play Simulation".into();
+                }
+            }
+            EditorSimulationMode::Play => {
+                let cam_hint = match *camera_mode {
+                    EditorCameraMode::GameCamera => "[F8] Unlock Camera",
+                    EditorCameraMode::FreeCamera => "[F8] Lock to Player",
+                };
+                text.0 = format!("[PLAYING] WASD: Move  |  Space: Jump  |  Shift: Sprint  |  {}  |  [Esc] Free Mouse  |  [F5] Stop", cam_hint);
+            }
+            EditorSimulationMode::Paused => {
+                text.0 = "[PAUSED] [F7] Step Frame  |  [F6] Resume  |  [F5] Stop & Reset Level".into();
+            }
         }
     }
 
@@ -788,17 +928,18 @@ fn update_status_bar(
 }
 
 fn update_viewport_hud(
+    sim_mode: Res<State<EditorSimulationMode>>,
     camera_mode: Res<EditorCameraMode>,
     coord_space: Res<GizmoCoordinateSpace>,
     gizmo_settings: Option<Res<TransformGizmoSettings>>,
     mut hud_query: Query<&mut Text, With<ViewportHudText>>,
 ) {
-    if (camera_mode.is_changed() || coord_space.is_changed() || gizmo_settings.as_ref().is_some_and(|s| s.is_changed()))
+    if (sim_mode.is_changed() || camera_mode.is_changed() || coord_space.is_changed() || gizmo_settings.as_ref().is_some_and(|s| s.is_changed()))
         && let Ok(mut text) = hud_query.single_mut()
     {
         let mode_str = match *camera_mode {
-            EditorCameraMode::FreeCamera => "Flycam: Hold RMB + WASD",
-            EditorCameraMode::GameCamera => "GameCamera (Follow Player)",
+            EditorCameraMode::FreeCamera => "FreeCam (Unlocked / RMB Fly)",
+            EditorCameraMode::GameCamera => "GameCam (Locked to Player)",
         };
         let (gizmo_str, coord_str) = if let Some(settings) = gizmo_settings {
             match settings.mode {
@@ -815,6 +956,17 @@ fn update_viewport_hud(
         } else {
             ("Translate", "World")
         };
-        text.0 = format!("3D Viewport  |  {}  |  Gizmo: {} ({})", mode_str, gizmo_str, coord_str);
+
+        match *sim_mode.get() {
+            EditorSimulationMode::Edit => {
+                text.0 = format!("3D Viewport  |  {}  |  Gizmo: {} ({})", mode_str, gizmo_str, coord_str);
+            }
+            EditorSimulationMode::Play => {
+                text.0 = format!("PIE: PLAYING  |  {}  |  [F8] Cam  |  [F6] Pause  |  [F5] Stop", mode_str);
+            }
+            EditorSimulationMode::Paused => {
+                text.0 = "PIE: PAUSED  |  [F7] Step Frame  |  [F6] Resume  |  [F5] Stop & Reset".to_string();
+            }
+        }
     }
 }

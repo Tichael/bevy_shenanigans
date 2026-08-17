@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use bevy::window::WindowResolution;
 use bevy_enhanced_input::prelude::*;
+use game_core::camera::gameplay_camera_bundle;
 use game_core::{GameCorePlugin, GameSimulationState};
 
 fn main() {
@@ -16,8 +17,14 @@ fn main() {
         // In Game Launcher (Standalone release), gameplay simulation is active immediately
         .insert_resource(GameSimulationState(true))
         .add_plugins((EnhancedInputPlugin, GameCorePlugin))
-        .add_systems(Startup, setup_gameplay_hud)
+        .add_systems(Startup, (setup_camera, setup_gameplay_hud))
         .run();
+}
+
+fn setup_camera(mut commands: Commands) {
+    commands.spawn(gameplay_camera_bundle(
+        Transform::from_xyz(0.0, 5.0, 10.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
+    ));
 }
 
 fn setup_gameplay_hud(mut commands: Commands) {
