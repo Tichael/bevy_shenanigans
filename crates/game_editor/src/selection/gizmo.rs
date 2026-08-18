@@ -70,9 +70,13 @@ fn handle_gizmo_hotkeys(
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     sim_mode: Option<Res<State<EditorSimulationMode>>>,
+    active_edit: Option<Res<crate::ui::inspector::ActiveFieldEdit>>,
     gizmo_settings: Option<ResMut<TransformGizmoSettings>>,
     mut coord_space: ResMut<GizmoCoordinateSpace>,
 ) {
+    if active_edit.as_ref().is_some_and(|e| e.target_field.is_some()) {
+        return;
+    }
     if sim_mode.is_some_and(|m| *m.get() == EditorSimulationMode::Play) {
         return;
     }

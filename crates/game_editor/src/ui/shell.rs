@@ -7,20 +7,10 @@ use game_core::ThirdPersonCamera;
 use crate::pie::{EditorSimulationMode, StepSimulationRequest};
 use crate::selection::SelectedEntity;
 use crate::selection::gizmo::GizmoCoordinateSpace;
+use crate::ui::hierarchy::HierarchyListContainer;
+use crate::ui::inspector::InspectorDetailsContainer;
 use crate::ui::theme::EditorTheme;
 use crate::viewport::{EditorCameraMode, EditorFlyCamera, EditorViewportCamera, EditorViewportDisplay, EditorViewportImage, EditorViewportPanel};
-
-/// Marker component for the hierarchy list container node.
-#[derive(Component)]
-pub struct HierarchyListContainer;
-
-/// Marker component for an item in the hierarchy list.
-#[derive(Component)]
-pub struct HierarchyItem(pub Entity);
-
-/// Marker component for the inspector details container.
-#[derive(Component)]
-pub struct InspectorDetailsContainer;
 
 /// Marker component for live status bar text.
 #[derive(Component)]
@@ -55,20 +45,6 @@ pub enum ToolbarButton {
     CamMode,
 }
 
-type HierarchyEntitiesQuery<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, Option<&'static Name>, Option<&'static Transform>),
-    (With<Transform>, Without<Node>, Without<Camera>),
->;
-
-type HierarchyInteractionQuery<'w, 's> = Query<
-    'w,
-    's,
-    (&'static Interaction, &'static HierarchyItem),
-    (Changed<Interaction>, With<Button>),
->;
-
 type ToolbarInteractionQuery<'w, 's> = Query<
     'w,
     's,
@@ -84,14 +60,11 @@ impl Plugin for ShellPlugin {
             .add_systems(
                 Update,
                 (
-                    update_hierarchy_list,
-                    update_inspector_panel,
                     update_status_bar,
                     update_viewport_hud,
                     update_toolbar_buttons,
                     update_mode_badge,
                     handle_toolbar_clicks,
-                    handle_hierarchy_item_clicks,
                     handle_ui_scroll,
                 ),
             );
@@ -199,13 +172,14 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         spawn_tool_badge(toolbar, ToolbarButton::CamMode, "[F8] Lock (GameCam)", EditorTheme::BG_BUTTON, EditorTheme::TEXT_WARNING);
                     });
 
-                // Right: Dynamic Mode Status Badge
+                // Right: Mode Status Indicator Badge
                 header
                     .spawn((
                         Node {
                             border: UiRect::all(Val::Px(1.0)),
                             border_radius: BorderRadius::all(Val::Px(4.0)),
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
+                            padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                            align_items: AlignItems::Center,
                             ..default()
                         },
                         BackgroundColor(Color::srgba(0.2, 0.6, 0.3, 0.25)),
@@ -225,20 +199,15 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                     });
             });
 
-            // 2. CENTRAL WORK AREA (Left Panel, Viewport, Right Panel)
-            root.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    flex_grow: 1.0,
-                    flex_shrink: 1.0,
-                    min_width: Val::Px(0.0),
-                    min_height: Val::Px(0.0),
-                    flex_direction: FlexDirection::Row,
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                BackgroundColor(EditorTheme::BG_ROOT),
-            ))
+            // 2. MAIN CENTER WORK AREA (Split 3-Column Dock Layout)
+            root.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Row,
+                min_width: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                ..default()
+            })
             .with_children(|work_area| {
                 // --- LEFT DOCK: SCENE HIERARCHY ---
                 work_area
@@ -278,14 +247,14 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                             ));
                         });
 
-                        // Hierarchy entity list container (Scrollable with mouse wheel)
+                        // Hierarchy list container (Scrollable with mouse wheel)
                         left_dock.spawn((
                             Node {
                                 width: Val::Percent(100.0),
                                 flex_grow: 1.0,
                                 flex_direction: FlexDirection::Column,
                                 padding: UiRect::all(Val::Px(6.0)),
-                                row_gap: Val::Px(3.0),
+                                row_gap: Val::Px(2.0),
                                 overflow: Overflow::scroll_y(),
                                 ..default()
                             },
@@ -294,7 +263,7 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         ));
                     });
 
-                // --- CENTER VIEWPORT PANEL (Displaying the 1:1 RTT Image Texture) ---
+                // --- CENTER DOCK: 3D VIEWPORT CONTAINER ---
                 work_area
                     .spawn((
                         Node {
@@ -662,92 +631,6 @@ fn handle_toolbar_clicks(
     }
 }
 
-/// Updates the hierarchy tree listing all selectable scene entities.
-fn update_hierarchy_list(
-    mut commands: Commands,
-    selected: Res<SelectedEntity>,
-    entities_query: HierarchyEntitiesQuery,
-    list_query: Query<Entity, With<HierarchyListContainer>>,
-    children_query: Query<&Children>,
-) {
-    let Ok(list_entity) = list_query.single() else { return };
-    if !selected.is_changed() && !entities_query.is_empty() {
-        // Rebuild when selection changes
-    }
-
-    // Clear existing list children
-    if let Ok(children) = children_query.get(list_entity) {
-        for child in children.iter() {
-            commands.entity(child).despawn();
-        }
-    }
-
-    commands.entity(list_entity).with_children(|list| {
-        for (entity, name, transform) in entities_query.iter() {
-            let is_selected = selected.0 == Some(entity);
-            let display_name = if let Some(n) = name {
-                n.to_string()
-            } else if let Some(t) = transform {
-                format!("Actor [{:.1}, {:.1}, {:.1}]", t.translation.x, t.translation.y, t.translation.z)
-            } else {
-                format!("Entity ({:?})", entity)
-            };
-
-            let bg = if is_selected {
-                EditorTheme::BG_BUTTON_ACTIVE
-            } else {
-                EditorTheme::BG_BUTTON
-            };
-            let text_color = if is_selected {
-                EditorTheme::TEXT_PRIMARY
-            } else {
-                EditorTheme::TEXT_SECONDARY
-            };
-
-            list.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Px(24.0),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                    align_items: AlignItems::Center,
-                    padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
-                    ..default()
-                },
-                BackgroundColor(bg),
-                Button,
-                HierarchyItem(entity),
-            ))
-            .with_children(|item| {
-                item.spawn((
-                    Text::new(format!("> {}", display_name)),
-                    TextFont {
-                        font_size: FontSize::Px(11.0),
-                        ..default()
-                    },
-                    TextColor(text_color),
-                ));
-            });
-        }
-    });
-}
-
-/// Allows clicking an item in the hierarchy list to select the corresponding 3D entity.
-fn handle_hierarchy_item_clicks(
-    mut commands: Commands,
-    mut selected: ResMut<SelectedEntity>,
-    interaction_query: HierarchyInteractionQuery,
-) {
-    for (interaction, item) in &interaction_query {
-        if *interaction == Interaction::Pressed {
-            if let Some(old_entity) = selected.0 {
-                commands.entity(old_entity).remove::<TransformGizmoFocus>();
-            }
-            selected.0 = Some(item.0);
-            commands.entity(item.0).insert(TransformGizmoFocus);
-        }
-    }
-}
-
 /// Handles mouse wheel scrolling for scrollable UI panels (Hierarchy and Inspector).
 fn handle_ui_scroll(
     mouse_scroll: Res<AccumulatedMouseScroll>,
@@ -763,129 +646,6 @@ fn handle_ui_scroll(
             scroll_pos.y = (scroll_pos.y - mouse_scroll.delta.y * 28.0).clamp(0.0, max_scroll);
         }
     }
-}
-
-/// Updates the property inspector panel with selected entity details.
-fn update_inspector_panel(
-    mut commands: Commands,
-    selected: Res<SelectedEntity>,
-    container_query: Query<Entity, With<InspectorDetailsContainer>>,
-    children_query: Query<&Children>,
-    transforms: Query<&Transform>,
-    names: Query<&Name>,
-) {
-    if !selected.is_changed() {
-        return;
-    }
-
-    let Ok(container) = container_query.single() else { return };
-
-    // Clear existing inspector children
-    if let Ok(children) = children_query.get(container) {
-        for child in children.iter() {
-            commands.entity(child).despawn();
-        }
-    }
-
-    commands.entity(container).with_children(|inspector| {
-        if let Some(selected_entity) = selected.0 {
-            let entity_name = names.get(selected_entity).map(|n| n.as_str()).unwrap_or("Unnamed Actor");
-            
-            // Entity Info Box
-            inspector.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(4.0)),
-                    padding: UiRect::all(Val::Px(8.0)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
-                    ..default()
-                },
-                BackgroundColor(EditorTheme::BG_PANEL_HEADER),
-                BorderColor::all(EditorTheme::BORDER_COLOR),
-            )).with_children(|info| {
-                info.spawn((
-                    Text::new(format!("Entity: {:?}", selected_entity)),
-                    TextFont {
-                        font_size: FontSize::Px(12.0),
-                        ..default()
-                    },
-                    TextColor(EditorTheme::TEXT_ACCENT),
-                ));
-                info.spawn((
-                    Text::new(format!("Type / Name: {}", entity_name)),
-                    TextFont {
-                        font_size: FontSize::Px(11.0),
-                        ..default()
-                    },
-                    TextColor(EditorTheme::TEXT_PRIMARY),
-                ));
-            });
-
-            // Transform Section
-            if let Ok(transform) = transforms.get(selected_entity) {
-                inspector.spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(4.0)),
-                        padding: UiRect::all(Val::Px(8.0)),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(6.0),
-                        ..default()
-                    },
-                    BackgroundColor(EditorTheme::BG_PANEL_HEADER),
-                    BorderColor::all(EditorTheme::BORDER_COLOR),
-                )).with_children(|trans_box| {
-                    trans_box.spawn((
-                        Text::new("Transform"),
-                        TextFont {
-                            font_size: FontSize::Px(12.0),
-                            ..default()
-                        },
-                        TextColor(EditorTheme::TEXT_PRIMARY),
-                    ));
-
-                    // Translation
-                    trans_box.spawn((
-                        Text::new(format!(
-                            "Position:  X: {:.2}   Y: {:.2}   Z: {:.2}",
-                            transform.translation.x, transform.translation.y, transform.translation.z
-                        )),
-                        TextFont {
-                            font_size: FontSize::Px(11.0),
-                            ..default()
-                        },
-                        TextColor(EditorTheme::TEXT_SECONDARY),
-                    ));
-
-                    // Scale
-                    trans_box.spawn((
-                        Text::new(format!(
-                            "Scale:       X: {:.2}   Y: {:.2}   Z: {:.2}",
-                            transform.scale.x, transform.scale.y, transform.scale.z
-                        )),
-                        TextFont {
-                            font_size: FontSize::Px(11.0),
-                            ..default()
-                        },
-                        TextColor(EditorTheme::TEXT_SECONDARY),
-                    ));
-                });
-            }
-        } else {
-            // Empty state
-            inspector.spawn((
-                Text::new("No entity selected.\n\nClick any 3D actor in the viewport or select from the scene hierarchy."),
-                TextFont {
-                    font_size: FontSize::Px(12.0),
-                    ..default()
-                },
-                TextColor(EditorTheme::TEXT_SECONDARY),
-            ));
-        }
-    });
 }
 
 fn update_status_bar(

@@ -107,9 +107,13 @@ fn handle_viewport_click_selection(
 fn handle_selection_actions(
     keyboard: Res<ButtonInput<KeyCode>>,
     sim_mode: Option<Res<State<EditorSimulationMode>>>,
+    active_edit: Option<Res<crate::ui::inspector::ActiveFieldEdit>>,
     mut commands: Commands,
     mut selected: ResMut<SelectedEntity>,
 ) {
+    if active_edit.as_ref().is_some_and(|e| e.target_field.is_some()) {
+        return;
+    }
     if sim_mode.is_some_and(|m| *m.get() == EditorSimulationMode::Play) {
         return;
     }
@@ -125,9 +129,14 @@ fn handle_selection_actions(
 fn handle_focus_camera(
     keyboard: Res<ButtonInput<KeyCode>>,
     selected: Res<SelectedEntity>,
+    active_edit: Option<Res<crate::ui::inspector::ActiveFieldEdit>>,
     transforms: Query<&Transform, Without<EditorViewportCamera>>,
     mut camera_query: Query<(&mut Transform, &mut EditorFlyCamera), With<EditorViewportCamera>>,
 ) {
+    if active_edit.as_ref().is_some_and(|e| e.target_field.is_some()) {
+        return;
+    }
+
     if keyboard.just_pressed(KeyCode::KeyF)
         && let Some(selected_entity) = selected.0
         && let Ok(target_transform) = transforms.get(selected_entity)
