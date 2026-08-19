@@ -19,6 +19,7 @@ impl EditorTheme {
     // Borders & Dividers
     pub const BORDER_COLOR: Color = Color::srgb(0.18, 0.20, 0.25);  // #2e3340
     pub const BORDER_ACCENT: Color = Color::srgb(0.25, 0.50, 0.85); // Active selection border
+    pub const BORDER_ACTIVE: Color = Color::srgb(0.35, 0.65, 0.95);
 
     // Text Colors
     pub const TEXT_PRIMARY: Color = Color::srgb(0.92, 0.93, 0.95);  // Off-white
@@ -27,12 +28,22 @@ impl EditorTheme {
     pub const TEXT_SUCCESS: Color = Color::srgb(0.35, 0.85, 0.45);  // Emerald Green
     pub const TEXT_WARNING: Color = Color::srgb(0.95, 0.75, 0.25);  // Gold
     pub const TEXT_DANGER: Color = Color::srgb(0.95, 0.35, 0.35);   // Coral Red
+    pub const TEXT_ERROR: Color = Color::srgb(0.95, 0.35, 0.35);    // Red
+
+    // VCS Lock Status Indicators
+    pub const VCS_LOCKED_YOU: Color = Color::srgb(0.25, 0.85, 0.45);   // 🟢 Checked out by you
+    pub const VCS_LOCKED_OTHER: Color = Color::srgb(0.95, 0.35, 0.35); // 🔴 Locked by other
+    pub const VCS_HIJACKED: Color = Color::srgb(0.95, 0.80, 0.25);     // 🟡 Hijacked
+    pub const VCS_OUTDATED: Color = Color::srgb(1.00, 0.60, 0.20);     // ⚠️ Outdated
+    pub const VCS_UNLOCKED: Color = Color::srgb(0.55, 0.60, 0.68);     // ⚪ Unlocked
 
     // Dimensions
     pub const HEADER_HEIGHT: f32 = 38.0;
     pub const STATUS_HEIGHT: f32 = 26.0;
     pub const LEFT_PANEL_WIDTH: f32 = 280.0;
     pub const RIGHT_PANEL_WIDTH: f32 = 320.0;
+    pub const ASSET_BROWSER_HEIGHT: f32 = 210.0;
     pub const BORDER_WIDTH: f32 = 1.0;
     pub const BORDER_RADIUS: f32 = 4.0;
+
 }

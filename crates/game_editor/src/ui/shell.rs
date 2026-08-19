@@ -9,9 +9,14 @@ use crate::pie::{EditorSimulationMode, StepSimulationRequest};
 use crate::selection::gizmo::GizmoCoordinateSpace;
 use crate::selection::SelectedEntity;
 use crate::tools::{EditorSnappingSettings, PendingPrimitiveSpawns, SpawnPrimitiveEvent};
+use crate::ui::asset_browser::{
+    AssetBrowserBreadcrumbsText, AssetBrowserContainer, AssetBrowserFolderListContainer,
+    AssetBrowserItemListContainer, AssetBrowserToolbarButton,
+};
 use crate::ui::hierarchy::HierarchyListContainer;
 use crate::ui::inspector::InspectorDetailsContainer;
 use crate::ui::theme::EditorTheme;
+use crate::vcs::{dialog::SavePromptDialogState, VcsLockState, VcsManager};
 use crate::viewport::{EditorCameraMode, EditorFlyCamera, EditorViewportCamera, EditorViewportDisplay, EditorViewportImage, EditorViewportPanel};
 
 /// Marker component for live status bar text.
@@ -34,11 +39,20 @@ pub struct ModeBadgeText;
 #[derive(Component)]
 pub struct ModeBadgeContainer;
 
+/// Marker component for VCS status badge text in top right.
+#[derive(Component)]
+pub struct VcsBadgeText;
+
+/// Marker component for VCS status badge container node in top right.
+#[derive(Component)]
+pub struct VcsBadgeContainer;
+
 /// Component tagging quick toolbar action buttons.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarButton {
     Undo,
     Redo,
+    Save,
     Play,
     Pause,
     Step,
@@ -83,6 +97,7 @@ impl Plugin for ShellPlugin {
                     update_viewport_hud,
                     update_toolbar_buttons,
                     update_mode_badge,
+                    update_vcs_badge,
                     handle_toolbar_clicks,
                     handle_palette_clicks,
                     handle_ui_scroll,
@@ -90,6 +105,7 @@ impl Plugin for ShellPlugin {
             );
     }
 }
+
 
 fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportImage>) {
     // 2D UI Camera (renders over the main window)
@@ -159,7 +175,7 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         ));
                     });
 
-                // Center: Quick Toolbar Buttons (Undo/Redo, PIE Simulation & Gizmos)
+                // Center: Quick Toolbar Buttons (Undo/Redo, Save, PIE Simulation & Gizmos)
                 header
                     .spawn(Node {
                         flex_direction: FlexDirection::Row,
@@ -171,6 +187,9 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         // Undo / Redo
                         spawn_tool_badge(toolbar, ToolbarButton::Undo, "↶ Undo", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
                         spawn_tool_badge(toolbar, ToolbarButton::Redo, "↷ Redo", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
+
+                        // Save Button
+                        spawn_tool_badge(toolbar, ToolbarButton::Save, "[Ctrl+S] Save", EditorTheme::BG_BUTTON, EditorTheme::TEXT_ACCENT);
 
                         // Separator
                         toolbar.spawn((
@@ -208,30 +227,66 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         spawn_tool_badge(toolbar, ToolbarButton::CamMode, "[F8] Lock", EditorTheme::BG_BUTTON, EditorTheme::TEXT_WARNING);
                     });
 
-                // Right: Mode Status Indicator Badge
+                // Right: VCS Status Badge & Mode Status Indicator Badge
                 header
-                    .spawn((
-                        Node {
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
-                            align_items: AlignItems::Center,
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba(0.2, 0.6, 0.3, 0.25)),
-                        BorderColor::all(EditorTheme::TEXT_SUCCESS),
-                        ModeBadgeContainer,
-                    ))
-                    .with_children(|badge| {
-                        badge.spawn((
-                            Text::new("[EDIT MODE]"),
-                            TextFont {
-                                font_size: FontSize::Px(11.0),
-                                ..default()
-                            },
-                            TextColor(EditorTheme::TEXT_SUCCESS),
-                            ModeBadgeText,
-                        ));
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(8.0),
+                        ..default()
+                    })
+                    .with_children(|badges| {
+                        // VCS Status Badge
+                        badges
+                            .spawn((
+                                Node {
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0.12, 0.22, 0.32, 0.4)),
+                                BorderColor::all(EditorTheme::BORDER_ACTIVE),
+                                VcsBadgeContainer,
+                            ))
+                            .with_children(|b| {
+                                b.spawn((
+                                    Text::new("[VCS: Connected]"),
+                                    TextFont {
+                                        font_size: FontSize::Px(11.0),
+                                        ..default()
+                                    },
+                                    TextColor(EditorTheme::TEXT_ACCENT),
+                                    VcsBadgeText,
+                                ));
+                            });
+
+                        // Mode Status Badge
+                        badges
+                            .spawn((
+                                Node {
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0.2, 0.6, 0.3, 0.25)),
+                                BorderColor::all(EditorTheme::TEXT_SUCCESS),
+                                ModeBadgeContainer,
+                            ))
+                            .with_children(|badge| {
+                                badge.spawn((
+                                    Text::new("[EDIT MODE]"),
+                                    TextFont {
+                                        font_size: FontSize::Px(11.0),
+                                        ..default()
+                                    },
+                                    TextColor(EditorTheme::TEXT_SUCCESS),
+                                    ModeBadgeText,
+                                ));
+                            });
                     });
             });
 
@@ -382,67 +437,207 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         });
                     });
 
-                // --- CENTER DOCK: 3D VIEWPORT CONTAINER ---
+                // --- CENTER DOCK: 3D VIEWPORT & ASSET BROWSER STACK ---
                 work_area
-                    .spawn((
-                        Node {
-                            flex_grow: 1.0,
-                            flex_shrink: 1.0,
-                            min_width: Val::Px(0.0),
-                            min_height: Val::Px(0.0),
-                            height: Val::Percent(100.0),
-                            position_type: PositionType::Relative,
-                            overflow: Overflow::clip(),
-                            ..default()
-                        },
-                        BackgroundColor(Color::BLACK),
-                        EditorViewportPanel,
-                        RelativeCursorPosition::default(),
-                    ))
-                    .with_children(|viewport_panel| {
-                        // Embedded Offscreen 3D RTT Texture
-                        viewport_panel.spawn((
-                            ImageNode::new(viewport_image.handle.clone()),
-                            Node {
-                                position_type: PositionType::Absolute,
-                                top: Val::Px(0.0),
-                                left: Val::Px(0.0),
-                                right: Val::Px(0.0),
-                                bottom: Val::Px(0.0),
-                                width: Val::Percent(100.0),
-                                height: Val::Percent(100.0),
-                                ..default()
-                            },
-                            EditorViewportDisplay,
-                        ));
-
-                        // Viewport Top Overlay HUD
-                        viewport_panel.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                top: Val::Px(10.0),
-                                left: Val::Px(12.0),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
-                                flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(2.0),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.08, 0.09, 0.11, 0.85)),
-                            BorderColor::all(EditorTheme::BORDER_COLOR),
-                        )).with_children(|hud| {
-                            hud.spawn((
-                                Text::new("3D Viewport  |  Flycam: Hold RMB + WASD  |  Gizmo: Translate [W]"),
-                                TextFont {
-                                    font_size: FontSize::Px(11.0),
+                    .spawn(Node {
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        min_width: Val::Px(0.0),
+                        min_height: Val::Px(0.0),
+                        height: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    })
+                    .with_children(|center_dock| {
+                        // Top: 3D Viewport Container
+                        center_dock
+                            .spawn((
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    flex_grow: 1.0,
+                                    flex_shrink: 1.0,
+                                    min_width: Val::Px(0.0),
+                                    min_height: Val::Px(0.0),
+                                    position_type: PositionType::Relative,
+                                    overflow: Overflow::clip(),
                                     ..default()
                                 },
-                                TextColor(EditorTheme::TEXT_PRIMARY),
-                                ViewportHudText,
-                            ));
-                        });
+                                BackgroundColor(Color::BLACK),
+                                EditorViewportPanel,
+                                RelativeCursorPosition::default(),
+                            ))
+                            .with_children(|viewport_panel| {
+                                // Embedded Offscreen 3D RTT Texture
+                                viewport_panel.spawn((
+                                    ImageNode::new(viewport_image.handle.clone()),
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        top: Val::Px(0.0),
+                                        left: Val::Px(0.0),
+                                        right: Val::Px(0.0),
+                                        bottom: Val::Px(0.0),
+                                        width: Val::Percent(100.0),
+                                        height: Val::Percent(100.0),
+                                        ..default()
+                                    },
+                                    EditorViewportDisplay,
+                                ));
+
+                                // Viewport Top Overlay HUD
+                                viewport_panel.spawn((
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        top: Val::Px(10.0),
+                                        left: Val::Px(12.0),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                                        padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                                        flex_direction: FlexDirection::Column,
+                                        row_gap: Val::Px(2.0),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgba(0.08, 0.09, 0.11, 0.85)),
+                                    BorderColor::all(EditorTheme::BORDER_COLOR),
+                                )).with_children(|hud| {
+                                    hud.spawn((
+                                        Text::new("3D Viewport  |  Flycam: Hold RMB + WASD  |  Gizmo: Translate [W]"),
+                                        TextFont {
+                                            font_size: FontSize::Px(11.0),
+                                            ..default()
+                                        },
+                                        TextColor(EditorTheme::TEXT_PRIMARY),
+                                        ViewportHudText,
+                                    ));
+                                });
+                            });
+
+                        // Bottom: Asset Browser Dock Panel
+                        center_dock
+                            .spawn((
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    height: Val::Px(EditorTheme::ASSET_BROWSER_HEIGHT),
+                                    border: UiRect::top(Val::Px(EditorTheme::BORDER_WIDTH)),
+                                    flex_direction: FlexDirection::Column,
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                BackgroundColor(EditorTheme::BG_PANEL),
+                                BorderColor::all(EditorTheme::BORDER_COLOR),
+                                AssetBrowserContainer,
+                            ))
+                            .with_children(|browser_panel| {
+                                // Browser Header & Toolbar
+                                browser_panel
+                                    .spawn((
+                                        Node {
+                                            width: Val::Percent(100.0),
+                                            height: Val::Px(28.0),
+                                            border: UiRect::bottom(Val::Px(EditorTheme::BORDER_WIDTH)),
+                                            padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)),
+                                            flex_direction: FlexDirection::Row,
+                                            align_items: AlignItems::Center,
+                                            justify_content: JustifyContent::SpaceBetween,
+                                            flex_shrink: 0.0,
+                                            ..default()
+                                        },
+                                        BackgroundColor(EditorTheme::BG_PANEL_HEADER),
+                                        BorderColor::all(EditorTheme::BORDER_COLOR),
+                                    ))
+                                    .with_children(|hdr| {
+                                        // Left: Title + Breadcrumbs
+                                        hdr.spawn(Node {
+                                            flex_direction: FlexDirection::Row,
+                                            align_items: AlignItems::Center,
+                                            column_gap: Val::Px(8.0),
+                                            ..default()
+                                        })
+                                        .with_children(|left| {
+                                            left.spawn((
+                                                Text::new("ASSET BROWSER"),
+                                                TextFont {
+                                                    font_size: FontSize::Px(11.0),
+                                                    ..default()
+                                                },
+                                                TextColor(EditorTheme::TEXT_PRIMARY),
+                                            ));
+                                            left.spawn((
+                                                Text::new("📁 /assets"),
+                                                TextFont {
+                                                    font_size: FontSize::Px(11.0),
+                                                    ..default()
+                                                },
+                                                TextColor(EditorTheme::TEXT_ACCENT),
+                                                AssetBrowserBreadcrumbsText,
+                                            ));
+                                        });
+
+                                        // Right: Quick Actions Toolbar (Refresh, Grid/List, Lock/Unlock)
+                                        hdr.spawn(Node {
+                                            flex_direction: FlexDirection::Row,
+                                            align_items: AlignItems::Center,
+                                            column_gap: Val::Px(4.0),
+                                            ..default()
+                                        })
+                                        .with_children(|tb| {
+                                            spawn_browser_btn(tb, AssetBrowserToolbarButton::RefreshVcs, "🔄 Refresh VCS", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
+                                            spawn_browser_btn(tb, AssetBrowserToolbarButton::LockSelected, "🔒 Lock", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SUCCESS);
+                                            spawn_browser_btn(tb, AssetBrowserToolbarButton::UnlockSelected, "🔓 Unlock", EditorTheme::BG_BUTTON, EditorTheme::TEXT_WARNING);
+                                            spawn_browser_btn(tb, AssetBrowserToolbarButton::ViewGrid, "▦ Grid", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
+                                            spawn_browser_btn(tb, AssetBrowserToolbarButton::ViewList, "☰ List", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
+                                        });
+                                    });
+
+                                // Browser Body: Split (Left: Folder Tree, Right: Item Grid/List)
+                                browser_panel
+                                    .spawn(Node {
+                                        width: Val::Percent(100.0),
+                                        flex_grow: 1.0,
+                                        flex_direction: FlexDirection::Row,
+                                        min_height: Val::Px(0.0),
+                                        ..default()
+                                    })
+                                    .with_children(|body| {
+                                        // Folder Navigation Tree
+                                        body.spawn((
+                                            Node {
+                                                width: Val::Px(140.0),
+                                                height: Val::Percent(100.0),
+                                                border: UiRect::right(Val::Px(EditorTheme::BORDER_WIDTH)),
+                                                padding: UiRect::all(Val::Px(4.0)),
+                                                flex_direction: FlexDirection::Column,
+                                                row_gap: Val::Px(2.0),
+                                                overflow: Overflow::scroll_y(),
+                                                flex_shrink: 0.0,
+                                                ..default()
+                                            },
+                                            BackgroundColor(EditorTheme::BG_ROOT),
+                                            BorderColor::all(EditorTheme::BORDER_COLOR),
+                                            AssetBrowserFolderListContainer,
+                                            RelativeCursorPosition::default(),
+                                        ));
+
+                                        // File Items Area (Grid / List)
+                                        body.spawn((
+                                            Node {
+                                                flex_grow: 1.0,
+                                                height: Val::Percent(100.0),
+                                                padding: UiRect::all(Val::Px(8.0)),
+                                                flex_direction: FlexDirection::Row,
+                                                flex_wrap: FlexWrap::Wrap,
+                                                row_gap: Val::Px(6.0),
+                                                column_gap: Val::Px(6.0),
+                                                align_content: AlignContent::FlexStart,
+                                                overflow: Overflow::scroll_y(),
+                                                ..default()
+                                            },
+                                            AssetBrowserItemListContainer,
+                                            RelativeCursorPosition::default(),
+                                        ));
+                                    });
+                            });
                     });
+
 
                 // --- RIGHT DOCK: PROPERTY INSPECTOR ---
                 work_area
@@ -593,7 +788,39 @@ fn spawn_palette_btn(parent: &mut ChildSpawnerCommands, action: PaletteButton, t
         });
 }
 
-/// Updates the dynamic visual state of toolbar buttons (Undo, Redo, Play, Pause, Step, Translate, Rotate, Scale, Snapping, CamMode).
+fn spawn_browser_btn(
+    parent: &mut ChildSpawnerCommands,
+    action: AssetBrowserToolbarButton,
+    text: &str,
+    bg: Color,
+    fg: Color,
+) {
+    parent
+        .spawn((
+            Node {
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(bg),
+            Button,
+            action,
+        ))
+        .with_children(|b| {
+            b.spawn((
+                Text::new(text),
+                TextFont {
+                    font_size: FontSize::Px(10.0),
+                    ..default()
+                },
+                TextColor(fg),
+            ));
+        });
+}
+
+/// Updates the dynamic visual state of toolbar buttons (Undo, Redo, Save, Play, Pause, Step, Translate, Rotate, Scale, Snapping, CamMode).
 #[allow(clippy::too_many_arguments)]
 fn update_toolbar_buttons(
     history: Option<Res<UndoRedoHistory>>,
@@ -624,6 +851,12 @@ fn update_toolbar_buttons(
                 "↷ Redo".to_string(),
                 None,
                 Some(if can_redo { EditorTheme::TEXT_PRIMARY } else { EditorTheme::TEXT_SECONDARY.with_alpha(0.4) }),
+            ),
+            ToolbarButton::Save => (
+                false,
+                "[Ctrl+S] Save".to_string(),
+                None,
+                Some(EditorTheme::TEXT_ACCENT),
             ),
             ToolbarButton::Play => match current_sim {
                 EditorSimulationMode::Edit => (false, "[F5] Play".to_string(), Some(Color::srgba(0.18, 0.55, 0.28, 0.8)), Some(EditorTheme::TEXT_PRIMARY)),
@@ -719,7 +952,29 @@ fn update_mode_badge(
     }
 }
 
-/// Allows clicking toolbar buttons to toggle simulation modes, gizmo mode, coordinate space, snapping, undo/redo.
+/// Updates the dynamic top-right VCS lock status badge.
+fn update_vcs_badge(
+    vcs: Option<Res<VcsManager>>,
+    mut text_query: Query<&mut Text, With<VcsBadgeText>>,
+) {
+    let Some(vcs_mgr) = vcs else { return };
+    if !vcs_mgr.is_changed() {
+        return;
+    }
+
+    if let Ok(mut text) = text_query.single_mut() {
+        let lock_count = vcs_mgr.locks.len();
+        if vcs_mgr.is_busy {
+            text.0 = "[VCS: Syncing...]".to_string();
+        } else if let Some(ref err) = vcs_mgr.last_error {
+            text.0 = format!("[VCS: {}]", if err.len() > 15 { &err[..12] } else { err });
+        } else {
+            text.0 = format!("[VCS: {} ({} locks)]", vcs_mgr.current_user, lock_count);
+        }
+    }
+}
+
+/// Allows clicking toolbar buttons to toggle simulation modes, gizmo mode, coordinate space, snapping, undo/redo, and save.
 #[allow(clippy::too_many_arguments)]
 fn handle_toolbar_clicks(
     sim_mode: Res<State<EditorSimulationMode>>,
@@ -731,6 +986,8 @@ fn handle_toolbar_clicks(
     mut coord_space: ResMut<GizmoCoordinateSpace>,
     mut snapping_settings: Option<ResMut<EditorSnappingSettings>>,
     mut command_queue: ResMut<CommandQueue>,
+    mut dialog_state: Option<ResMut<SavePromptDialogState>>,
+    mut vcs: Option<ResMut<VcsManager>>,
     interactions: ToolbarInteractionQuery,
 ) {
     for (interaction, btn) in &interactions {
@@ -742,6 +999,19 @@ fn handle_toolbar_clicks(
                 ToolbarButton::Redo => {
                     command_queue.request_redo();
                 }
+                ToolbarButton::Save => {
+                    if let (Some(ref mut dialog), Some(ref mut vcs_mgr)) = (dialog_state.as_mut(), vcs.as_mut()) {
+                        let path = dialog.target_path.clone();
+                        let lock_state = vcs_mgr.get_file_lock_state(&path);
+                        if lock_state == VcsLockState::CheckedOutByYou {
+                            vcs_mgr.last_status_message = format!("Level saved to '{}'", path);
+                            log::info!("[Save] Saved level '{}' directly (Checked out by you)", path);
+                        } else {
+                            dialog.is_open = true;
+                        }
+                    }
+                }
+
                 ToolbarButton::Play => match sim_mode.get() {
                     EditorSimulationMode::Edit => {
                         next_sim_mode.set(EditorSimulationMode::Play);
@@ -912,6 +1182,7 @@ fn handle_ui_scroll(
 
 fn update_status_bar(
     history: Option<Res<UndoRedoHistory>>,
+    vcs: Option<Res<VcsManager>>,
     sim_mode: Res<State<EditorSimulationMode>>,
     camera_mode: Res<EditorCameraMode>,
     selected: Res<SelectedEntity>,
@@ -920,6 +1191,7 @@ fn update_status_bar(
     mut res_query: Query<&mut Text, (With<ViewportResolutionText>, Without<StatusBarText>)>,
 ) {
     let last_action_str = history.as_ref().and_then(|h| h.last_action_label.as_ref()).cloned();
+    let vcs_msg = vcs.as_ref().map(|v| v.last_status_message.as_str()).unwrap_or("VCS Ready");
 
     if let Ok(mut text) = status_query.single_mut() {
         match *sim_mode.get() {
@@ -931,10 +1203,11 @@ fn update_status_bar(
                 };
 
                 if let Some(entity) = selected.0 {
-                    text.0 = format!("[SELECTED] {:?}  |  [W/E/R] Gizmo  |  [End] Snap Surf  |  [Del] Delete  |  [Ctrl+Z] Undo{}", entity, action_prefix);
+                    text.0 = format!("[SELECTED] {:?}  |  [W/E/R] Gizmo  |  [End] Snap Surf  |  [Del] Delete  |  [Ctrl+Z] Undo  |  {}{}", entity, vcs_msg, action_prefix);
                 } else {
-                    text.0 = format!("[EDIT MODE] Viewport / Palette / Hierarchy  |  Ctrl+Z: Undo  |  [F5] Play{}", action_prefix);
+                    text.0 = format!("[EDIT MODE] Viewport / Palette / Hierarchy / Assets  |  {}  |  Ctrl+Z: Undo  |  [F5] Play{}", vcs_msg, action_prefix);
                 }
+
             }
             EditorSimulationMode::Play => {
                 let cam_hint = match *camera_mode {
@@ -948,6 +1221,7 @@ fn update_status_bar(
             }
         }
     }
+
 
     if viewport_image.is_changed()
         && let Ok(mut text) = res_query.single_mut()

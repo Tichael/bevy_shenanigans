@@ -9,4 +9,5 @@ bevy_enhanced_input = { workspace = true }
 game_core = { path = "../game_core" }
 log = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 uuid = { workspace = true }

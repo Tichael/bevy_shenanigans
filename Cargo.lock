@@ -2725,6 +2725,7 @@ dependencies = [
  "game_core",
  "log",
  "serde",
+ "serde_json",
  "uuid",
 ]
 

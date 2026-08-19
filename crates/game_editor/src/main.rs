@@ -9,6 +9,7 @@ mod pie;
 mod selection;
 mod tools;
 mod ui;
+mod vcs;
 mod viewport;
 
 use commands::CommandsPlugin;
@@ -16,6 +17,7 @@ use pie::PiePlugin;
 use selection::SelectionPlugin;
 use tools::ToolsPlugin;
 use ui::EditorUiPlugin;
+use vcs::VcsPlugin;
 use viewport::ViewportPlugin;
 
 fn main() {
@@ -39,7 +41,9 @@ fn main() {
             SelectionPlugin,
             CommandsPlugin,
             ToolsPlugin,
+            VcsPlugin,
             EditorUiPlugin,
         ))
         .run();
 }
+

@@ -1,0 +1,18 @@
+// Source Entity Template: Ambient Audio Emitter
+// Schema: .entity.bsn (Bevy Scene Notation)
+
+SourceEntity(
+    name: "Wind Ambience Emitter",
+    components: [
+        Transform(
+            translation: Vec3(0.0, 2.0, 0.0),
+            rotation: Quat(0.0, 0.0, 0.0, 1.0),
+            scale: Vec3(1.0, 1.0, 1.0),
+        ),
+        AudioAmbienceZone(
+            radius: 12.0,
+            ambience_name: "Cave_Wind_Loop",
+            volume: 0.85,
+        ),
+    ]
+)

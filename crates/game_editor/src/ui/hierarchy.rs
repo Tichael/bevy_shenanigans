@@ -1,9 +1,11 @@
 use std::collections::HashSet;
 use bevy::gizmos::prelude::TransformGizmoFocus;
 use bevy::prelude::*;
+use game_core::SourceEntityRef;
 
 use crate::selection::SelectedEntity;
 use crate::ui::theme::EditorTheme;
+use crate::vcs::{VcsLockState, VcsManager};
 
 /// Marker component for the hierarchy list container node.
 #[derive(Component)]
@@ -51,6 +53,7 @@ type SceneEntitiesQuery<'w, 's> = Query<
         Option<&'static Transform>,
         Option<&'static ChildOf>,
         Option<&'static Children>,
+        Option<&'static SourceEntityRef>,
     ),
     (With<Transform>, Without<Node>, Without<Camera>),
 >;
@@ -75,14 +78,16 @@ fn update_hierarchy_list(
     selected: Res<SelectedEntity>,
     folded: Res<FoldedEntities>,
     filter: Res<HierarchySearchFilter>,
+    vcs: Option<Res<VcsManager>>,
     entities_query: SceneEntitiesQuery,
     list_query: Query<Entity, With<HierarchyListContainer>>,
     children_query: Query<&Children>,
 ) {
     let Ok(list_entity) = list_query.single() else { return };
 
-    if !selected.is_changed() && !folded.is_changed() && !filter.is_changed() && !entities_query.is_empty() {
-        // Only rebuild when selection, foldouts, or search query change
+    let vcs_changed = vcs.as_ref().is_some_and(|v| v.is_changed());
+    if !selected.is_changed() && !folded.is_changed() && !filter.is_changed() && !vcs_changed && !entities_query.is_empty() {
+        // Only rebuild when selection, foldouts, search query, or VCS status changes
     }
 
     // Clear existing list children
@@ -97,7 +102,7 @@ fn update_hierarchy_list(
 
     commands.entity(list_entity).with_children(|list| {
         let mut roots: Vec<Entity> = Vec::new();
-        for (entity, _, _, child_of_opt, _) in &entities_query {
+        for (entity, _, _, child_of_opt, _, _) in &entities_query {
             if child_of_opt.is_none() {
                 roots.push(entity);
             }
@@ -115,12 +120,14 @@ fn update_hierarchy_list(
                 &selected,
                 &folded,
                 &search_query,
+                vcs.as_deref(),
             );
         }
     });
 }
 
 /// Recursively renders a hierarchy item node with proper indentation and foldouts.
+#[allow(clippy::too_many_arguments)]
 fn render_hierarchy_node(
     parent_ui: &mut ChildSpawnerCommands,
     entity: Entity,
@@ -129,8 +136,9 @@ fn render_hierarchy_node(
     selected: &SelectedEntity,
     folded: &FoldedEntities,
     search_query: &str,
+    vcs: Option<&VcsManager>,
 ) {
-    let Ok((_, name_opt, transform_opt, _, children_opt)) = entities_query.get(entity) else {
+    let Ok((_, name_opt, transform_opt, _, children_opt, source_ref_opt)) = entities_query.get(entity) else {
         return;
     };
 
@@ -141,6 +149,7 @@ fn render_hierarchy_node(
     } else {
         format!("Entity ({:?})", entity)
     };
+
 
     // Filter check
     let matches_search = search_query.is_empty()
@@ -228,6 +237,27 @@ fn render_hierarchy_node(
                     },
                     TextColor(text_color),
                 ));
+
+                // If entity references a Source Entity (.entity.bsn), display its VCS lock state
+                if let (Some(source_ref), Some(vcs_mgr)) = (source_ref_opt, vcs) {
+                    let lock_state = vcs_mgr.get_file_lock_state(&source_ref.0);
+                    let (lock_color, lock_icon) = match lock_state {
+                        VcsLockState::CheckedOutByYou => (EditorTheme::VCS_LOCKED_YOU, "🟢"),
+                        VcsLockState::CheckedOutByOther(_) => (EditorTheme::VCS_LOCKED_OTHER, "🔴"),
+                        VcsLockState::Hijacked => (EditorTheme::VCS_HIJACKED, "🟡"),
+                        VcsLockState::Outdated => (EditorTheme::VCS_OUTDATED, "⚠️"),
+                        VcsLockState::Unlocked => (EditorTheme::VCS_UNLOCKED, "⚪"),
+                    };
+
+                    item.spawn((
+                        Text::new(lock_icon),
+                        TextFont {
+                            font_size: FontSize::Px(8.5),
+                            ..default()
+                        },
+                        TextColor(lock_color),
+                    ));
+                }
             });
     }
 
@@ -244,10 +274,12 @@ fn render_hierarchy_node(
                 selected,
                 folded,
                 search_query,
+                vcs,
             );
         }
     }
 }
+
 
 /// Allows clicking an item in the hierarchy list to select the corresponding 3D entity.
 fn handle_hierarchy_item_clicks(

@@ -1,10 +1,12 @@
 use bevy::prelude::*;
 
 pub mod camera;
+pub mod level;
 pub mod player;
 pub mod world;
 
 pub use camera::{CameraPlugin, ThirdPersonCamera};
+pub use level::{EditorOnly, EntityGuid, InLayer, SourceEntityRef};
 pub use player::{CharacterController, MovementIntent, Player, PlayerPlugin};
 pub use world::{AudioAmbienceZone, KillPlane, StaticObstacle, TriggerZone, TriggerZoneType, WorldPlugin};
 
@@ -37,6 +39,11 @@ impl Plugin for GameCorePlugin {
             .register_type::<TriggerZoneType>()
             .register_type::<AudioAmbienceZone>()
             .register_type::<KillPlane>()
+            .register_type::<SourceEntityRef>()
+            .register_type::<EntityGuid>()
+            .register_type::<InLayer>()
+            .register_type::<EditorOnly>()
             .add_plugins((WorldPlugin, PlayerPlugin, CameraPlugin));
     }
 }
+
