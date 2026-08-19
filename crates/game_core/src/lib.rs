@@ -6,7 +6,7 @@ pub mod world;
 
 pub use camera::{CameraPlugin, ThirdPersonCamera};
 pub use player::{CharacterController, MovementIntent, Player, PlayerPlugin};
-pub use world::{StaticObstacle, WorldPlugin};
+pub use world::{AudioAmbienceZone, KillPlane, StaticObstacle, TriggerZone, TriggerZoneType, WorldPlugin};
 
 /// Controls whether real-time gameplay physics and player input simulation are active.
 /// In `game_launcher`, this is always `true`.
@@ -33,6 +33,10 @@ impl Plugin for GameCorePlugin {
             .register_type::<CharacterController>()
             .register_type::<ThirdPersonCamera>()
             .register_type::<StaticObstacle>()
+            .register_type::<TriggerZone>()
+            .register_type::<TriggerZoneType>()
+            .register_type::<AudioAmbienceZone>()
+            .register_type::<KillPlane>()
             .add_plugins((WorldPlugin, PlayerPlugin, CameraPlugin));
     }
 }

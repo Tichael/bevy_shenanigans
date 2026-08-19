@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 pub use gizmo::{ActiveGizmoDrag, GizmoPlugin};
+use crate::commands::{CommandQueue, DespawnEntityCommand, EntityFullSnapshot};
 use crate::pie::EditorSimulationMode;
 use crate::viewport::{EditorCameraMode, EditorFlyCamera, EditorViewportCamera, EditorViewportImage, EditorViewportPanel};
 
@@ -103,11 +104,32 @@ fn handle_viewport_click_selection(
     }
 }
 
-/// Allows deleting selected entity via Delete key (only in Edit mode).
+type EntitySnapshotQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Option<&'static Name>,
+        Option<&'static Transform>,
+        Option<&'static Mesh3d>,
+        Option<&'static MeshMaterial3d<StandardMaterial>>,
+        Option<&'static game_core::StaticObstacle>,
+        Option<&'static game_core::TriggerZone>,
+        Option<&'static game_core::AudioAmbienceZone>,
+        Option<&'static game_core::KillPlane>,
+        Option<&'static game_core::CharacterController>,
+        Option<&'static game_core::MovementIntent>,
+        Option<&'static game_core::ThirdPersonCamera>,
+    ),
+>;
+
+/// Allows deleting selected entity via Delete key (only in Edit mode), recording action on Undo stack.
+#[allow(clippy::too_many_arguments)]
 fn handle_selection_actions(
     keyboard: Res<ButtonInput<KeyCode>>,
     sim_mode: Option<Res<State<EditorSimulationMode>>>,
     active_edit: Option<Res<crate::ui::inspector::ActiveFieldEdit>>,
+    snapshot_query: EntitySnapshotQuery,
+    mut command_queue: ResMut<CommandQueue>,
     mut commands: Commands,
     mut selected: ResMut<SelectedEntity>,
 ) {
@@ -121,6 +143,28 @@ fn handle_selection_actions(
     if keyboard.just_pressed(KeyCode::Delete)
         && let Some(entity) = selected.0.take()
     {
+        if let Ok((name, tf, mesh, mat, obs, tz, az, kp, cc, mi, tpc)) = snapshot_query.get(entity) {
+            let snap = EntityFullSnapshot {
+                name: name.map(|n| n.as_str().to_string()),
+                transform: tf.copied().unwrap_or_default(),
+                mesh: mesh.map(|m| m.0.clone()),
+                material: mat.map(|m| m.0.clone()),
+                obstacle: obs.cloned(),
+                trigger_zone: tz.cloned(),
+                audio_zone: az.cloned(),
+                kill_plane: kp.cloned(),
+                character_controller: cc.cloned(),
+                movement_intent: mi.cloned(),
+                third_person_camera: tpc.cloned(),
+            };
+            let desc = format!("Delete {}", name.map(|n| n.as_str()).unwrap_or("Actor"));
+            command_queue.push(Box::new(DespawnEntityCommand::new(
+                entity,
+                snap,
+                desc,
+            )));
+        }
+
         commands.entity(entity).despawn();
     }
 }

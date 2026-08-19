@@ -4,9 +4,11 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use game_core::ThirdPersonCamera;
 
+use crate::commands::{CommandQueue, UndoRedoHistory};
 use crate::pie::{EditorSimulationMode, StepSimulationRequest};
-use crate::selection::SelectedEntity;
 use crate::selection::gizmo::GizmoCoordinateSpace;
+use crate::selection::SelectedEntity;
+use crate::tools::{EditorSnappingSettings, PendingPrimitiveSpawns, SpawnPrimitiveEvent};
 use crate::ui::hierarchy::HierarchyListContainer;
 use crate::ui::inspector::InspectorDetailsContainer;
 use crate::ui::theme::EditorTheme;
@@ -35,6 +37,8 @@ pub struct ModeBadgeContainer;
 /// Component tagging quick toolbar action buttons.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarButton {
+    Undo,
+    Redo,
     Play,
     Pause,
     Step,
@@ -42,13 +46,28 @@ pub enum ToolbarButton {
     Rotate,
     Scale,
     CoordSpace,
+    GridSnap,
     CamMode,
+}
+
+/// Component tagging quick palette action buttons.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteButton {
+    Spawn(SpawnPrimitiveEvent),
+    SnapSurface,
 }
 
 type ToolbarInteractionQuery<'w, 's> = Query<
     'w,
     's,
     (&'static Interaction, &'static ToolbarButton),
+    (Changed<Interaction>, With<Button>),
+>;
+
+type PaletteInteractionQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Interaction, &'static PaletteButton),
     (Changed<Interaction>, With<Button>),
 >;
 
@@ -65,6 +84,7 @@ impl Plugin for ShellPlugin {
                     update_toolbar_buttons,
                     update_mode_badge,
                     handle_toolbar_clicks,
+                    handle_palette_clicks,
                     handle_ui_scroll,
                 ),
             );
@@ -139,15 +159,30 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         ));
                     });
 
-                // Center: Quick Toolbar Buttons (PIE Simulation & Gizmos)
+                // Center: Quick Toolbar Buttons (Undo/Redo, PIE Simulation & Gizmos)
                 header
                     .spawn(Node {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
-                        column_gap: Val::Px(6.0),
+                        column_gap: Val::Px(5.0),
                         ..default()
                     })
                     .with_children(|toolbar| {
+                        // Undo / Redo
+                        spawn_tool_badge(toolbar, ToolbarButton::Undo, "↶ Undo", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
+                        spawn_tool_badge(toolbar, ToolbarButton::Redo, "↷ Redo", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
+
+                        // Separator
+                        toolbar.spawn((
+                            Node {
+                                width: Val::Px(1.0),
+                                height: Val::Px(16.0),
+                                margin: UiRect::axes(Val::Px(3.0), Val::Px(0.0)),
+                                ..default()
+                            },
+                            BackgroundColor(EditorTheme::BORDER_COLOR),
+                        ));
+
                         // PIE Controls
                         spawn_tool_badge(toolbar, ToolbarButton::Play, "[F5] Play", Color::srgba(0.18, 0.55, 0.28, 0.8), EditorTheme::TEXT_PRIMARY);
                         spawn_tool_badge(toolbar, ToolbarButton::Pause, "[F6] Pause", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
@@ -158,7 +193,7 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                             Node {
                                 width: Val::Px(1.0),
                                 height: Val::Px(16.0),
-                                margin: UiRect::axes(Val::Px(4.0), Val::Px(0.0)),
+                                margin: UiRect::axes(Val::Px(3.0), Val::Px(0.0)),
                                 ..default()
                             },
                             BackgroundColor(EditorTheme::BORDER_COLOR),
@@ -169,7 +204,8 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         spawn_tool_badge(toolbar, ToolbarButton::Rotate, "[E] Rotate", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
                         spawn_tool_badge(toolbar, ToolbarButton::Scale, "[R] Scale", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
                         spawn_tool_badge(toolbar, ToolbarButton::CoordSpace, "[Q] World", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
-                        spawn_tool_badge(toolbar, ToolbarButton::CamMode, "[F8] Lock (GameCam)", EditorTheme::BG_BUTTON, EditorTheme::TEXT_WARNING);
+                        spawn_tool_badge(toolbar, ToolbarButton::GridSnap, "Snap: Off", EditorTheme::BG_BUTTON, EditorTheme::TEXT_SECONDARY);
+                        spawn_tool_badge(toolbar, ToolbarButton::CamMode, "[F8] Lock", EditorTheme::BG_BUTTON, EditorTheme::TEXT_WARNING);
                     });
 
                 // Right: Mode Status Indicator Badge
@@ -209,7 +245,7 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                 ..default()
             })
             .with_children(|work_area| {
-                // --- LEFT DOCK: SCENE HIERARCHY ---
+                // --- LEFT DOCK: SCENE HIERARCHY & GREYBOX PALETTE ---
                 work_area
                     .spawn((
                         Node {
@@ -224,13 +260,13 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         BorderColor::all(EditorTheme::BORDER_COLOR),
                     ))
                     .with_children(|left_dock| {
-                        // Header
+                        // Section 1 Header: Scene Hierarchy
                         left_dock.spawn((
                             Node {
                                 width: Val::Percent(100.0),
-                                height: Val::Px(30.0),
+                                height: Val::Px(28.0),
                                 border: UiRect::bottom(Val::Px(EditorTheme::BORDER_WIDTH)),
-                                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
                                 align_items: AlignItems::Center,
                                 ..default()
                             },
@@ -261,6 +297,89 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                             HierarchyListContainer,
                             RelativeCursorPosition::default(),
                         ));
+
+                        // Section 2 Header: Greybox Primitive Palette
+                        left_dock.spawn((
+                            Node {
+                                width: Val::Percent(100.0),
+                                height: Val::Px(28.0),
+                                border: UiRect::axes(Val::Px(0.0), Val::Px(EditorTheme::BORDER_WIDTH)),
+                                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(EditorTheme::BG_PANEL_HEADER),
+                            BorderColor::all(EditorTheme::BORDER_COLOR),
+                        )).with_children(|panel_hdr| {
+                            panel_hdr.spawn((
+                                Text::new("GREYBOX PRIMITIVES & VOLUMES"),
+                                TextFont {
+                                    font_size: FontSize::Px(11.0),
+                                    ..default()
+                                },
+                                TextColor(EditorTheme::TEXT_PRIMARY),
+                            ));
+                        });
+
+                        // Greybox Palette Grid Container
+                        left_dock.spawn((
+                            Node {
+                                width: Val::Percent(100.0),
+                                padding: UiRect::all(Val::Px(8.0)),
+                                flex_direction: FlexDirection::Column,
+                                row_gap: Val::Px(6.0),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                            BackgroundColor(EditorTheme::BG_PANEL),
+                        )).with_children(|palette_dock| {
+                            // Row 1: Box & Sphere
+                            palette_dock.spawn(Node {
+                                width: Val::Percent(100.0),
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(6.0),
+                                ..default()
+                            }).with_children(|row| {
+                                spawn_palette_btn(row, PaletteButton::Spawn(SpawnPrimitiveEvent::Cuboid), "+ Box", EditorTheme::TEXT_PRIMARY);
+                                spawn_palette_btn(row, PaletteButton::Spawn(SpawnPrimitiveEvent::Sphere), "+ Sphere", EditorTheme::TEXT_PRIMARY);
+                            });
+
+                            // Row 2: Cylinder & Capsule
+                            palette_dock.spawn(Node {
+                                width: Val::Percent(100.0),
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(6.0),
+                                ..default()
+                            }).with_children(|row| {
+                                spawn_palette_btn(row, PaletteButton::Spawn(SpawnPrimitiveEvent::Cylinder), "+ Cylinder", EditorTheme::TEXT_PRIMARY);
+                                spawn_palette_btn(row, PaletteButton::Spawn(SpawnPrimitiveEvent::Capsule), "+ Capsule", EditorTheme::TEXT_PRIMARY);
+                            });
+
+                            // Row 3: Floor Plane & Trigger Zone
+                            palette_dock.spawn(Node {
+                                width: Val::Percent(100.0),
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(6.0),
+                                ..default()
+                            }).with_children(|row| {
+                                spawn_palette_btn(row, PaletteButton::Spawn(SpawnPrimitiveEvent::Plane), "+ Floor", EditorTheme::TEXT_PRIMARY);
+                                spawn_palette_btn(row, PaletteButton::Spawn(SpawnPrimitiveEvent::TriggerZone), "+ Trigger", Color::srgb(1.0, 0.8, 0.2));
+                            });
+
+                            // Row 4: Audio Zone & Kill Plane
+                            palette_dock.spawn(Node {
+                                width: Val::Percent(100.0),
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(6.0),
+                                ..default()
+                            }).with_children(|row| {
+                                spawn_palette_btn(row, PaletteButton::Spawn(SpawnPrimitiveEvent::AudioZone), "+ Audio", Color::srgb(0.3, 0.8, 1.0));
+                                spawn_palette_btn(row, PaletteButton::Spawn(SpawnPrimitiveEvent::KillPlane), "+ Kill Plane", Color::srgb(1.0, 0.35, 0.35));
+                            });
+
+                            // Row 5: Quick Surface Snap
+                            spawn_palette_btn(palette_dock, PaletteButton::SnapSurface, "Drop to Floor [End]", EditorTheme::TEXT_ACCENT);
+                        });
                     });
 
                 // --- CENTER DOCK: 3D VIEWPORT CONTAINER ---
@@ -344,9 +463,9 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
                         right_dock.spawn((
                             Node {
                                 width: Val::Percent(100.0),
-                                height: Val::Px(30.0),
+                                height: Val::Px(28.0),
                                 border: UiRect::bottom(Val::Px(EditorTheme::BORDER_WIDTH)),
-                                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
                                 align_items: AlignItems::Center,
                                 ..default()
                             },
@@ -398,7 +517,7 @@ fn setup_editor_ui(mut commands: Commands, viewport_image: Res<EditorViewportIma
             ))
             .with_children(|status_bar| {
                 status_bar.spawn((
-                    Text::new("[READY] Layer 0: Game Geometry  |  Layer 1: Infinite Grid & Gizmos  |  Click in Viewport or Hierarchy"),
+                    Text::new("[READY] Layer 0: Game Geometry  |  Layer 1: Wireframes & Gizmos  |  Ctrl+Z: Undo"),
                     TextFont {
                         font_size: FontSize::Px(11.0),
                         ..default()
@@ -425,7 +544,7 @@ fn spawn_tool_badge(parent: &mut ChildSpawnerCommands, button_type: ToolbarButto
         .spawn((
             Node {
                 border_radius: BorderRadius::all(Val::Px(3.0)),
-                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
                 ..default()
@@ -446,8 +565,39 @@ fn spawn_tool_badge(parent: &mut ChildSpawnerCommands, button_type: ToolbarButto
         });
 }
 
-/// Updates the dynamic visual state of toolbar buttons (Play/Stop, Pause, Step, Translate, Rotate, Scale, World/Local, CamMode).
+fn spawn_palette_btn(parent: &mut ChildSpawnerCommands, action: PaletteButton, text: &str, fg: Color) {
+    parent
+        .spawn((
+            Node {
+                flex_grow: 1.0,
+                height: Val::Px(24.0),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(EditorTheme::BG_BUTTON),
+            Button,
+            action,
+        ))
+        .with_children(|btn| {
+            btn.spawn((
+                Text::new(text),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(fg),
+            ));
+        });
+}
+
+/// Updates the dynamic visual state of toolbar buttons (Undo, Redo, Play, Pause, Step, Translate, Rotate, Scale, Snapping, CamMode).
+#[allow(clippy::too_many_arguments)]
 fn update_toolbar_buttons(
+    history: Option<Res<UndoRedoHistory>>,
+    snapping_settings: Option<Res<EditorSnappingSettings>>,
     sim_mode: Res<State<EditorSimulationMode>>,
     camera_mode: Res<EditorCameraMode>,
     gizmo_settings: Option<Res<TransformGizmoSettings>>,
@@ -458,8 +608,23 @@ fn update_toolbar_buttons(
     let mode = gizmo_settings.map(|s| s.mode).unwrap_or(TransformGizmoMode::Translate);
     let current_sim = *sim_mode.get();
 
+    let can_undo = history.as_ref().is_some_and(|h| h.can_undo());
+    let can_redo = history.as_ref().is_some_and(|h| h.can_redo());
+
     for (btn, mut bg, children) in &mut buttons {
         let (is_active, label_text, custom_bg, custom_fg) = match btn {
+            ToolbarButton::Undo => (
+                can_undo,
+                "↶ Undo".to_string(),
+                None,
+                Some(if can_undo { EditorTheme::TEXT_PRIMARY } else { EditorTheme::TEXT_SECONDARY.with_alpha(0.4) }),
+            ),
+            ToolbarButton::Redo => (
+                can_redo,
+                "↷ Redo".to_string(),
+                None,
+                Some(if can_redo { EditorTheme::TEXT_PRIMARY } else { EditorTheme::TEXT_SECONDARY.with_alpha(0.4) }),
+            ),
             ToolbarButton::Play => match current_sim {
                 EditorSimulationMode::Edit => (false, "[F5] Play".to_string(), Some(Color::srgba(0.18, 0.55, 0.28, 0.8)), Some(EditorTheme::TEXT_PRIMARY)),
                 EditorSimulationMode::Play | EditorSimulationMode::Paused => (true, "[F5] Stop".to_string(), Some(Color::srgba(0.75, 0.25, 0.25, 0.85)), Some(EditorTheme::TEXT_PRIMARY)),
@@ -471,7 +636,6 @@ fn update_toolbar_buttons(
             ToolbarButton::Scale => (mode == TransformGizmoMode::Scale, "[R] Scale".to_string(), None, None),
             ToolbarButton::CoordSpace => {
                 if mode == TransformGizmoMode::Scale {
-                    // Temporarily display and highlight Local space when Scale tool is active
                     (true, "[Q] Local (Scale)".to_string(), None, None)
                 } else {
                     match *coord_space {
@@ -480,9 +644,20 @@ fn update_toolbar_buttons(
                     }
                 }
             }
+            ToolbarButton::GridSnap => {
+                let snap_str = if let Some(ref snap) = snapping_settings {
+                    match snap.grid_snap {
+                        Some(grid) => format!("Snap: {:.2}m", grid),
+                        None => "Snap: Off".to_string(),
+                    }
+                } else {
+                    "Snap: Off".to_string()
+                };
+                (snapping_settings.as_ref().is_some_and(|s| s.grid_snap.is_some()), snap_str, None, None)
+            }
             ToolbarButton::CamMode => match *camera_mode {
-                EditorCameraMode::GameCamera => (true, "[F8] Lock (GameCam)".to_string(), None, Some(EditorTheme::TEXT_WARNING)),
-                EditorCameraMode::FreeCamera => (false, "[F8] Unlock (FreeCam)".to_string(), None, Some(EditorTheme::TEXT_SECONDARY)),
+                EditorCameraMode::GameCamera => (true, "[F8] Lock".to_string(), None, Some(EditorTheme::TEXT_WARNING)),
+                EditorCameraMode::FreeCamera => (false, "[F8] Unlock".to_string(), None, Some(EditorTheme::TEXT_SECONDARY)),
             },
         };
 
@@ -544,7 +719,7 @@ fn update_mode_badge(
     }
 }
 
-/// Allows clicking toolbar buttons to toggle simulation modes, gizmo mode, coordinate space, and camera mode.
+/// Allows clicking toolbar buttons to toggle simulation modes, gizmo mode, coordinate space, snapping, undo/redo.
 #[allow(clippy::too_many_arguments)]
 fn handle_toolbar_clicks(
     sim_mode: Res<State<EditorSimulationMode>>,
@@ -554,11 +729,19 @@ fn handle_toolbar_clicks(
     mut camera_query: Query<(&Transform, &mut ThirdPersonCamera, &mut EditorFlyCamera), With<EditorViewportCamera>>,
     mut gizmo_settings: Option<ResMut<TransformGizmoSettings>>,
     mut coord_space: ResMut<GizmoCoordinateSpace>,
+    mut snapping_settings: Option<ResMut<EditorSnappingSettings>>,
+    mut command_queue: ResMut<CommandQueue>,
     interactions: ToolbarInteractionQuery,
 ) {
     for (interaction, btn) in &interactions {
         if *interaction == Interaction::Pressed {
             match btn {
+                ToolbarButton::Undo => {
+                    command_queue.request_undo();
+                }
+                ToolbarButton::Redo => {
+                    command_queue.request_redo();
+                }
                 ToolbarButton::Play => match sim_mode.get() {
                     EditorSimulationMode::Edit => {
                         next_sim_mode.set(EditorSimulationMode::Play);
@@ -602,6 +785,11 @@ fn handle_toolbar_clicks(
                         GizmoCoordinateSpace::Local => GizmoCoordinateSpace::World,
                     };
                 }
+                ToolbarButton::GridSnap => {
+                    if let Some(ref mut snap) = snapping_settings {
+                        snap.cycle_grid_snap();
+                    }
+                }
                 ToolbarButton::CamMode => {
                     *camera_mode = match *camera_mode {
                         EditorCameraMode::FreeCamera => {
@@ -631,6 +819,80 @@ fn handle_toolbar_clicks(
     }
 }
 
+type PaletteEntitiesQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut Transform,
+        Option<&'static bevy::camera::primitives::Aabb>,
+        Option<&'static game_core::StaticObstacle>,
+    ),
+    Without<EditorViewportCamera>,
+>;
+
+/// Allows clicking greybox palette buttons to spawn primitives or drop selected entity to surface.
+fn handle_palette_clicks(
+    interactions: PaletteInteractionQuery,
+    mut pending_spawns: ResMut<PendingPrimitiveSpawns>,
+    selected: Res<SelectedEntity>,
+    mut entities_query: PaletteEntitiesQuery,
+    mut command_queue: ResMut<CommandQueue>,
+) {
+    for (interaction, btn) in &interactions {
+        if *interaction == Interaction::Pressed {
+            match btn {
+                PaletteButton::Spawn(event) => {
+                    pending_spawns.spawn(*event);
+                }
+                PaletteButton::SnapSurface => {
+                    if let Some(entity) = selected.0
+                        && let Ok((_, selected_tf, aabb_opt, _)) = entities_query.get(entity)
+                    {
+                        let current_pos = selected_tf.translation;
+                        let old_transform = *selected_tf;
+
+                        let half_height = if let Some(aabb) = aabb_opt {
+                            aabb.half_extents.y * selected_tf.scale.y
+                        } else {
+                            0.5 * selected_tf.scale.y
+                        };
+
+                        let mut highest_surface_y: Option<f32> = None;
+                        for (other_entity, other_tf, _, obstacle_opt) in entities_query.iter() {
+                            if other_entity == entity { continue; }
+                            if let Some(obstacle) = obstacle_opt {
+                                let other_pos = other_tf.translation;
+                                let extents = obstacle.half_extents * other_tf.scale;
+                                if current_pos.x >= other_pos.x - extents.x && current_pos.x <= other_pos.x + extents.x
+                                    && current_pos.z >= other_pos.z - extents.z && current_pos.z <= other_pos.z + extents.z
+                                {
+                                    let top_y = other_pos.y + extents.y;
+                                    if top_y <= current_pos.y + 0.1 {
+                                        highest_surface_y = Some(highest_surface_y.map_or(top_y, |prev| prev.max(top_y)));
+                                    }
+                                }
+                            }
+                        }
+
+                        let target_y = highest_surface_y.unwrap_or(0.0) + half_height;
+                        if (target_y - current_pos.y).abs() > 0.001 {
+                            if let Ok((_, mut tf, _, _)) = entities_query.get_mut(entity) {
+                                tf.translation.y = target_y;
+                            }
+                            let mut new_tf = old_transform;
+                            new_tf.translation.y = target_y;
+                            command_queue.push(Box::new(
+                                crate::commands::TransformCommand::new(entity, old_transform, new_tf, "Surface Snap (Palette)")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Handles mouse wheel scrolling for scrollable UI panels (Hierarchy and Inspector).
 fn handle_ui_scroll(
     mouse_scroll: Res<AccumulatedMouseScroll>,
@@ -649,6 +911,7 @@ fn handle_ui_scroll(
 }
 
 fn update_status_bar(
+    history: Option<Res<UndoRedoHistory>>,
     sim_mode: Res<State<EditorSimulationMode>>,
     camera_mode: Res<EditorCameraMode>,
     selected: Res<SelectedEntity>,
@@ -656,15 +919,21 @@ fn update_status_bar(
     mut status_query: Query<&mut Text, (With<StatusBarText>, Without<ViewportResolutionText>)>,
     mut res_query: Query<&mut Text, (With<ViewportResolutionText>, Without<StatusBarText>)>,
 ) {
-    if (selected.is_changed() || sim_mode.is_changed() || camera_mode.is_changed())
-        && let Ok(mut text) = status_query.single_mut()
-    {
+    let last_action_str = history.as_ref().and_then(|h| h.last_action_label.as_ref()).cloned();
+
+    if let Ok(mut text) = status_query.single_mut() {
         match *sim_mode.get() {
             EditorSimulationMode::Edit => {
-                if let Some(entity) = selected.0 {
-                    text.0 = format!("[SELECTED] {:?}  |  [W/E/R] Gizmo  |  [F] Focus  |  [Del] Delete  |  [F5] Play", entity);
+                let action_prefix = if let Some(ref action) = last_action_str {
+                    format!(" | Last: {}", action)
                 } else {
-                    text.0 = "[EDIT MODE] Click in Viewport or Hierarchy  |  [F5] Play Simulation".into();
+                    String::new()
+                };
+
+                if let Some(entity) = selected.0 {
+                    text.0 = format!("[SELECTED] {:?}  |  [W/E/R] Gizmo  |  [End] Snap Surf  |  [Del] Delete  |  [Ctrl+Z] Undo{}", entity, action_prefix);
+                } else {
+                    text.0 = format!("[EDIT MODE] Viewport / Palette / Hierarchy  |  Ctrl+Z: Undo  |  [F5] Play{}", action_prefix);
                 }
             }
             EditorSimulationMode::Play => {
@@ -692,11 +961,10 @@ fn update_viewport_hud(
     camera_mode: Res<EditorCameraMode>,
     coord_space: Res<GizmoCoordinateSpace>,
     gizmo_settings: Option<Res<TransformGizmoSettings>>,
+    snapping_settings: Option<Res<EditorSnappingSettings>>,
     mut hud_query: Query<&mut Text, With<ViewportHudText>>,
 ) {
-    if (sim_mode.is_changed() || camera_mode.is_changed() || coord_space.is_changed() || gizmo_settings.as_ref().is_some_and(|s| s.is_changed()))
-        && let Ok(mut text) = hud_query.single_mut()
-    {
+    if let Ok(mut text) = hud_query.single_mut() {
         let mode_str = match *camera_mode {
             EditorCameraMode::FreeCamera => "FreeCam (Unlocked / RMB Fly)",
             EditorCameraMode::GameCamera => "GameCam (Locked to Player)",
@@ -717,9 +985,18 @@ fn update_viewport_hud(
             ("Translate", "World")
         };
 
+        let snap_info = if let Some(ref snap) = snapping_settings {
+            match snap.grid_snap {
+                Some(grid) => format!(" | Snap: {:.2}m", grid),
+                None => String::new(),
+            }
+        } else {
+            String::new()
+        };
+
         match *sim_mode.get() {
             EditorSimulationMode::Edit => {
-                text.0 = format!("3D Viewport  |  {}  |  Gizmo: {} ({})", mode_str, gizmo_str, coord_str);
+                text.0 = format!("3D Viewport  |  {}  |  Gizmo: {} ({}){}", mode_str, gizmo_str, coord_str, snap_info);
             }
             EditorSimulationMode::Play => {
                 text.0 = format!("PIE: PLAYING  |  {}  |  [F8] Cam  |  [F6] Pause  |  [F5] Stop", mode_str);

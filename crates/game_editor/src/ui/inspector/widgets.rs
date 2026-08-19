@@ -38,6 +38,18 @@ pub enum EditablePropertyField {
     ObstacleHalfX(Entity),
     ObstacleHalfY(Entity),
     ObstacleHalfZ(Entity),
+    // Trigger Zone
+    TriggerHalfX(Entity),
+    TriggerHalfY(Entity),
+    TriggerHalfZ(Entity),
+    ToggleTriggerState(Entity),
+    // Audio Ambience Zone
+    AudioRadius(Entity),
+    AudioVolume(Entity),
+    AudioName(Entity),
+    // Kill Plane
+    KillPlaneHalfX(Entity),
+    KillPlaneHalfZ(Entity),
 }
 
 /// Spawns a component section container with a title and border.

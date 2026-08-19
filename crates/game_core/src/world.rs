@@ -4,7 +4,15 @@ pub struct WorldPlugin;
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup_world);
+        app.add_systems(Startup, setup_world)
+            .add_systems(
+                Update,
+                (
+                    handle_trigger_zone_overlaps,
+                    handle_kill_plane_collisions,
+                )
+                    .run_if(|sim: Res<crate::GameSimulationState>| sim.0),
+            );
     }
 }
 
@@ -13,6 +21,69 @@ impl Plugin for WorldPlugin {
 #[reflect(Component)]
 pub struct StaticObstacle {
     pub half_extents: Vec3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Reflect, Default)]
+pub enum TriggerZoneType {
+    #[default]
+    PlayerEnter,
+    Checkpoint,
+    EventHook,
+}
+
+/// Dedicated spatial trigger volume for game logic, encounter zones, or checkpoints.
+#[derive(Component, Debug, Clone, Reflect)]
+#[reflect(Component)]
+pub struct TriggerZone {
+    pub half_extents: Vec3,
+    pub zone_type: TriggerZoneType,
+    pub is_triggered: bool,
+}
+
+impl Default for TriggerZone {
+    fn default() -> Self {
+        Self {
+            half_extents: Vec3::new(2.0, 2.0, 2.0),
+            zone_type: TriggerZoneType::PlayerEnter,
+            is_triggered: false,
+        }
+    }
+}
+
+/// Spatial audio ambience zone defining ambient playback within a radius.
+#[derive(Component, Debug, Clone, Reflect)]
+#[reflect(Component)]
+pub struct AudioAmbienceZone {
+    pub radius: f32,
+    pub ambience_name: String,
+    pub volume: f32,
+}
+
+impl Default for AudioAmbienceZone {
+    fn default() -> Self {
+        Self {
+            radius: 8.0,
+            ambience_name: "Wind_Ambience".into(),
+            volume: 0.8,
+        }
+    }
+}
+
+/// Hazard kill plane that resets falling players to a designated respawn point.
+#[derive(Component, Debug, Clone, Reflect)]
+#[reflect(Component)]
+pub struct KillPlane {
+    pub half_size: Vec2,
+    pub respawn_point: Vec3,
+}
+
+impl Default for KillPlane {
+    fn default() -> Self {
+        Self {
+            half_size: Vec2::new(100.0, 100.0),
+            respawn_point: Vec3::new(0.0, 1.0, 0.0),
+        }
+    }
 }
 
 fn setup_world(
@@ -112,5 +183,116 @@ fn setup_world(
                 half_extents: size / 2.0,
             },
         ));
+    }
+}
+
+fn handle_trigger_zone_overlaps(
+    player_query: Query<&Transform, With<crate::player::Player>>,
+    mut trigger_query: Query<(Entity, &Transform, &mut TriggerZone)>,
+) {
+    let Ok(player_tf) = player_query.single() else { return };
+    let player_pos = player_tf.translation;
+
+    for (_entity, zone_tf, mut zone) in &mut trigger_query {
+        let zone_pos = zone_tf.translation;
+        let extents = zone.half_extents;
+
+        let is_inside = (player_pos.x - zone_pos.x).abs() <= extents.x
+            && (player_pos.y - zone_pos.y).abs() <= extents.y
+            && (player_pos.z - zone_pos.z).abs() <= extents.z;
+
+        if is_inside && !zone.is_triggered {
+            zone.is_triggered = true;
+            log::info!("[TriggerZone] Activated {:?}", zone.zone_type);
+        } else if !is_inside && zone.is_triggered && zone.zone_type == TriggerZoneType::PlayerEnter {
+            zone.is_triggered = false;
+        }
+    }
+}
+
+fn handle_kill_plane_collisions(
+    mut player_query: Query<(&mut Transform, &mut crate::player::CharacterController), With<crate::player::Player>>,
+    kill_query: Query<(&Transform, &KillPlane), Without<crate::player::Player>>,
+) {
+    let Ok((mut player_tf, mut cc)) = player_query.single_mut() else { return };
+    let player_pos = player_tf.translation;
+
+    for (plane_tf, kill_plane) in &kill_query {
+        let plane_y = plane_tf.translation.y;
+        let plane_pos = plane_tf.translation;
+
+        let within_xz = (player_pos.x - plane_pos.x).abs() <= kill_plane.half_size.x
+            && (player_pos.z - plane_pos.z).abs() <= kill_plane.half_size.y;
+
+        if within_xz && player_pos.y <= plane_y {
+            log::warn!("[KillPlane] Player fell into kill plane! Respawning at {:?}", kill_plane.respawn_point);
+            player_tf.translation = kill_plane.respawn_point;
+            cc.velocity = Vec3::ZERO;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::{CharacterController, Player};
+    use crate::GameSimulationState;
+
+    #[test]
+    fn test_trigger_zone_overlap() {
+        let mut app = App::new();
+        app.insert_resource(GameSimulationState(true));
+        app.add_systems(Update, handle_trigger_zone_overlaps);
+
+        let _player = app.world_mut().spawn((
+            Player,
+            Transform::from_xyz(2.0, 1.0, 2.0),
+        )).id();
+
+        let trigger = app.world_mut().spawn((
+            Transform::from_xyz(0.0, 0.0, 0.0),
+            TriggerZone {
+                half_extents: Vec3::new(3.0, 3.0, 3.0),
+                zone_type: TriggerZoneType::PlayerEnter,
+                is_triggered: false,
+            },
+        )).id();
+
+        app.update();
+
+        let tz = app.world().get::<TriggerZone>(trigger).unwrap();
+        assert!(tz.is_triggered);
+    }
+
+    #[test]
+    fn test_kill_plane_respawn() {
+        let mut app = App::new();
+        app.insert_resource(GameSimulationState(true));
+        app.add_systems(Update, handle_kill_plane_collisions);
+
+        let player = app.world_mut().spawn((
+            Player,
+            Transform::from_xyz(0.0, -10.0, 0.0),
+            CharacterController {
+                velocity: Vec3::new(0.0, -15.0, 0.0),
+                ..default()
+            },
+        )).id();
+
+        let _kill_plane = app.world_mut().spawn((
+            Transform::from_xyz(0.0, -5.0, 0.0),
+            KillPlane {
+                half_size: Vec2::new(50.0, 50.0),
+                respawn_point: Vec3::new(0.0, 2.0, 0.0),
+            },
+        )).id();
+
+        app.update();
+
+        let tf = app.world().get::<Transform>(player).unwrap();
+        let cc = app.world().get::<CharacterController>(player).unwrap();
+
+        assert_eq!(tf.translation, Vec3::new(0.0, 2.0, 0.0));
+        assert_eq!(cc.velocity, Vec3::ZERO);
     }
 }

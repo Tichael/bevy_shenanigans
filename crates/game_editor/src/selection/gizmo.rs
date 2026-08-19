@@ -3,8 +3,10 @@ use bevy::gizmos::prelude::*;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use crate::commands::{CommandQueue, TransformCommand};
 use crate::pie::EditorSimulationMode;
 use crate::selection::SelectedEntity;
+use crate::tools::EditorSnappingSettings;
 use crate::viewport::{EditorCameraMode, EditorViewportCamera, EditorViewportImage, EditorViewportPanel};
 
 /// Coordinate space for transform manipulation.
@@ -111,11 +113,13 @@ pub fn handle_gizmo_interaction(
     camera_mode: Option<Res<EditorCameraMode>>,
     coord_space: Res<GizmoCoordinateSpace>,
     gizmo_settings: Option<Res<TransformGizmoSettings>>,
+    snapping_settings: Option<Res<EditorSnappingSettings>>,
     panel_query: Query<&RelativeCursorPosition, With<EditorViewportPanel>>,
     camera_query: Query<(&Camera, &GlobalTransform), With<EditorViewportCamera>>,
     viewport_image: Res<EditorViewportImage>,
     mut transforms: Query<(&mut Transform, &GlobalTransform)>,
     mut drag_state: ResMut<ActiveGizmoDrag>,
+    mut command_queue: ResMut<CommandQueue>,
 ) {
     let is_locked_play = sim_mode.as_ref().is_some_and(|m| *m.get() == EditorSimulationMode::Play)
         && camera_mode.as_ref().is_some_and(|c| **c == EditorCameraMode::GameCamera);
@@ -279,14 +283,19 @@ pub fn handle_gizmo_interaction(
             {
                 match mode {
                     TransformGizmoMode::Translate => {
-                        if axis == GizmoAxis::Center {
+                        let mut new_pos = if axis == GizmoAxis::Center {
                             let delta = current_pt - drag_state.drag_start_world;
-                            entity_tf.translation = drag_state.initial_transform.translation + delta;
+                            drag_state.initial_transform.translation + delta
                         } else {
                             let delta = current_pt - drag_state.drag_start_world;
                             let projected = delta.dot(axis_dir) * axis_dir;
-                            entity_tf.translation = drag_state.initial_transform.translation + projected;
+                            drag_state.initial_transform.translation + projected
+                        };
+
+                        if let Some(ref snap) = snapping_settings {
+                            new_pos = snap.snap_translation(new_pos);
                         }
+                        entity_tf.translation = new_pos;
                     }
                     TransformGizmoMode::Rotate => {
                         let v_start = (drag_state.drag_start_world - drag_state.gizmo_origin).normalize_or_zero();
@@ -294,7 +303,10 @@ pub fn handle_gizmo_interaction(
                         if v_start.length_squared() > 0.01 && v_cur.length_squared() > 0.01 {
                             let cross = v_start.cross(v_cur);
                             let dot = v_start.dot(v_cur).clamp(-1.0, 1.0);
-                            let angle = dot.acos() * cross.dot(axis_dir).signum();
+                            let mut angle = dot.acos() * cross.dot(axis_dir).signum();
+                            if let Some(ref snap) = snapping_settings {
+                                angle = snap.snap_angle(angle);
+                            }
                             entity_tf.rotation = Quat::from_axis_angle(axis_dir, angle) * drag_state.initial_transform.rotation;
                         }
                     }
@@ -315,8 +327,27 @@ pub fn handle_gizmo_interaction(
         }
     }
 
-    // 3. Stop dragging on mouse release
+    // 3. Stop dragging on mouse release and record undo command
     if drag_state.is_dragging && !mouse.pressed(MouseButton::Left) {
+        if let Ok((entity_tf, _)) = transforms.get(selected_entity) {
+            let final_tf = *entity_tf;
+            if final_tf.translation != drag_state.initial_transform.translation
+                || final_tf.rotation != drag_state.initial_transform.rotation
+                || final_tf.scale != drag_state.initial_transform.scale
+            {
+                command_queue.push(Box::new(TransformCommand::new(
+                    selected_entity,
+                    drag_state.initial_transform,
+                    final_tf,
+                    match mode {
+                        TransformGizmoMode::Translate => "Translate Gizmo",
+                        TransformGizmoMode::Rotate => "Rotate Gizmo",
+                        TransformGizmoMode::Scale => "Scale Gizmo",
+                    },
+                )));
+            }
+        }
+
         drag_state.is_dragging = false;
         drag_state.axis = None;
     }

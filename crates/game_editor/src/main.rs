@@ -4,13 +4,17 @@ use bevy::window::WindowResolution;
 use bevy_enhanced_input::prelude::*;
 use game_core::{GameCorePlugin, GameSimulationState};
 
+mod commands;
 mod pie;
 mod selection;
+mod tools;
 mod ui;
 mod viewport;
 
+use commands::CommandsPlugin;
 use pie::PiePlugin;
 use selection::SelectionPlugin;
+use tools::ToolsPlugin;
 use ui::EditorUiPlugin;
 use viewport::ViewportPlugin;
 
@@ -33,6 +37,8 @@ fn main() {
             ViewportPlugin,
             PiePlugin,
             SelectionPlugin,
+            CommandsPlugin,
+            ToolsPlugin,
             EditorUiPlugin,
         ))
         .run();
