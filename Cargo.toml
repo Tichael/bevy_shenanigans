@@ -1,26 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/game_core",
-    "crates/game_launcher",
-    "crates/game_editor",
-    "crates/game_builder",
+    "crates/atelier_engine",
+    "crates/sandbox_game",
 ]
 
 [workspace.dependencies]
 bevy = { version = "0.19.1", features = [
-    "dynamic_linking",
-    "bevy_dev_tools",
-    "bevy_camera_controller",
-    "free_camera",
     "bevy_feathers",
-    "bevy_ui_widgets",
 ] }
-bevy_enhanced_input = "0.26.0"
-log = { version = "*", features = ["max_level_debug", "release_max_level_warn"] }
-uuid = { version = "1.10", features = ["v4", "serde"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
 
 # Enable a small amount of optimization in the dev profile.
 [profile.dev]
@@ -29,9 +17,3 @@ opt-level = 1
 # Enable a large amount of optimization in the dev profile for dependencies.
 [profile.dev.package."*"]
 opt-level = 3
-
-[profile.release]
-# Compile the entire crate as one unit.
-codegen-units = 1
-# Do a second optimization pass over the entire program, including dependencies.
-lto = "thin"
